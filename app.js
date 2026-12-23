@@ -483,6 +483,9 @@ function owed(v) { return r2((v.total || 0) - credited(v)); }
 /* what 1 record of money settles: the client's own currency when it is known, else what landed plus the bank's charge */
 function recVal(v, r) { if (isForeign(v.cur)) return typeof r.cur === "number" ? r.cur : v.rate > 0 ? r2((r.amt + (r.charge || 0)) / v.rate) : 0; return r2(r.amt + (r.charge || 0)); }
 function got(v) { return r2(sum(v.rec, function (r) { return recVal(v, r); })); }
+/* the same day, amount and bank reference as a record above it: most likely 1 payment that 2 people wrote down. Both count until a person takes 1 off */
+function sameMoney(a, b) { var f = function (r) { return String(r.ref || "").replace(/\s+/g, "").toLowerCase(); }; return !a.refund === !b.refund && a.date === b.date && r2(a.amt) === r2(b.amt) && !!f(a) && f(a) === f(b); }
+function twiceIn(rec, x) { return rec.slice(0, rec.indexOf(x)).filter(function (y) { return sameMoney(y, x); })[0] || null; }
 /* what a later invoice has already taken over from this one */
 function movedOut(v) { return r2(sum(sibs(v), function (x) { return x === v || !isLive(x) ? 0 : sum(x.bf || [], function (b) { return b.from === v.id ? b.src : 0; }); })); }
 function openGap(v) { return r2(gapOf(v) - movedOut(v)); }
@@ -785,7 +788,7 @@ function ivCard(k, v, m, act) {
   var sub = '<span class="w3-wh">' + esc(v.what) + "</span>" + dots([v.sent ? "Sent " + dShort(v.sent) : "Dated " + dShort(v.date), v.due ? "Due " + dShort(v.due) : "", v.po ? "PO " + esc(v.po) : "", v.billTo ? "Bill to " + esc(v.billTo) : ""]);
   body += (cr ? L("Credit notes", "\u2212" + money(cr)) + L("Should receive", ivTxt(v, ow), "tot") : "") + "</div>";
   var notes = v.rec.map(function (x) { return x.note; }).filter(Boolean).map(esc).join("; "), to = CM(k).invoices.filter(function (x) { return isLive(x) && (x.bf || []).some(function (z) { return z.from === v.id; }); })[0];
-  var rows = v.rec.map(function (x) { return '<div class="c7-ipay"><span class="w3-rd">' + (x.refund ? "Sent back " : "Received ") + dShort(x.date) + '<button class="btn btn-ico" type="button" data-editrec="' + v.id + ":" + x.id + '" title="Edit this record" aria-label="Edit the ' + dShort(x.date) + ' record"><i class=i-edit></i></button></span><b>' + (fx ? '<span class="w3-cu">' + esc(HC()) + "</span> " : "") + (x.refund ? "\u2212" + money(-x.amt) : money(x.amt)) + "</b>" + (function (d) { return d ? '<span class="small">' + d + "</span>" : ""; })(dots([typeof x.cur === "number" ? esc(curTxt(Math.abs(x.cur), v.cur)) + " paid" : "", x.charge ? "Bank charge " + money(x.charge) : "", x.ref ? "Ref " + esc(x.ref) : ""])) + "</div>"; }).join("") + (v.rec.length > 1 ? L("Received in all", (fx ? '<span class="w3-cu">' + esc(HC()) + "</span> " : "") + money(r)) : "") +
+  var rows = v.rec.map(function (x) { return '<div class="c7-ipay"><span class="w3-rd">' + (x.refund ? "Sent back " : "Received ") + dShort(x.date) + '<button class="btn btn-ico" type="button" data-editrec="' + v.id + ":" + x.id + '" title="Edit this record" aria-label="Edit the ' + dShort(x.date) + ' record"><i class=i-edit></i></button></span><b>' + (fx ? '<span class="w3-cu">' + esc(HC()) + "</span> " : "") + (x.refund ? "\u2212" + money(-x.amt) : money(x.amt)) + "</b>" + (function (d) { return d ? '<span class="small">' + d + "</span>" : ""; })(dots([typeof x.cur === "number" ? esc(curTxt(Math.abs(x.cur), v.cur)) + " paid" : "", x.charge ? "Bank charge " + money(x.charge) : "", x.ref ? "Ref " + esc(x.ref) : ""])) + (twiceIn(v.rec, x) ? '<span class="small bad-text" data-twice="' + x.id + '">Same day, amount and reference as the record above. If it is 1 payment, open this one and delete it.</span>' : "") + "</div>"; }).join("") + (v.rec.length > 1 ? L("Received in all", (fx ? '<span class="w3-cu">' + esc(HC()) + "</span> " : "") + money(r)) : "") +
     (b > 0.005 ? L("Still to come", ivBoth(v, b), "w3-due") : "") + (tm > 0.005 ? F(ivBoth(v, tm), "Short, goes on the final invoice") : "") + (mo > 0.005 && to ? F(ivBoth(v, mo), "Moved to " + esc(to.no)) : "") + (of > 0.005 ? F(ivBoth(v, of), "Not to be collected") : "");
   return '<div class="c7-inv">' + top(v.no) + '<div class="small">' + sub + "</div>" + body + '<div class="c7-ibar" role="img" title="' + pctR.toFixed(0) + '% received" aria-label="Received ' + pctR.toFixed(0) + '% of it"><span style="width:' + pctR.toFixed(1) + '%"></span></div>' + (rows ? '<div class="c7-ipays">' + rows + "</div>" : "") + (notes ? '<div class="small">' + notes + "</div>" : "") +
     '<div class="c7-iact">' + (b > 0.005 ? '<button class="' + main + '" type="button" data-recv="' + v.id + '" aria-label="Record money received on ' + esc(v.no) + '">Record money</button>' : "") + (b < -0.005 ? '<button class="' + main + '" type="button" data-refund="' + v.id + '">Record a refund</button>' : "") + '<button class="btn btn-sm" type="button" data-editinv="' + v.id + '" aria-label="Edit invoice ' + esc(v.no) + '">Edit invoice</button>' + ivLog(v) + "</div>" + ivLogBox(v) + "</div>";
@@ -1604,14 +1607,16 @@ function renderMine() {
 
 /* ---------- an opened card, in Trello's order ----------
    A pick (date, member, job, list) saves at once. Typed text has its own Save beside it and is kept in state.cv until it is saved or discarded. */
-function cv4(id) { if (!state.cv || state.cv.id !== id) state.cv = { id: id, txt: {}, pop: "", log: false, ns: null }; return state.cv; }
+function cv4(id) { if (!state.cv || state.cv.id !== id) state.cv = { id: id, txt: {}, was: {}, pop: "", log: false, ns: null }; return state.cv; }
 function stepIds(c) { c.steps.forEach(function (s) { if (!s.id) s.id = nid("s"); }); }
 /* a step is found by its own number, so a change by someone else never moves a tick or a text to another step */
 function stepById(c, id) { stepIds(c); return c.steps.filter(function (s) { return s.id === id; })[0]; }
 function txtBase(c, k) { return k === "title" ? c.title : k === "desc" ? c.desc || "" : k === "asked" ? c.asked || "" : k.slice(0, 2) === "s:" ? (stepById(c, k.slice(2)) || { t: "" }).t : k.slice(0, 2) === "c:" ? (c.comments.filter(function (x) { return x.id === k.slice(2); })[0] || { t: "" }).t : ""; }
+/* what each opened text stood on when it was opened. A text that was not touched follows the card; one that was typed keeps its old ground, so saving it can tell that someone else was first */
+function cvWas(c, v) { Object.keys(v.was).forEach(function (k) { if (v.txt[k] === undefined) delete v.was[k]; }); Object.keys(v.txt).forEach(function (k) { var b = txtBase(c, k); if (v.was[k] === undefined) v.was[k] = b; else if (v.was[k] !== b && v.txt[k] === v.was[k]) v.txt[k] = v.was[k] = b; }); }
 function cardDirty() {
   if (!state.cv || !dlg.open || !dlg.querySelector("[data-cardform]")) return []; var c = cardById(state.cv.id); if (!c) return [];
-  return Object.keys(state.cv.txt).filter(function (k) { return state.cv.txt[k].trim() !== String(txtBase(c, k)).trim(); });
+  return Object.keys(state.cv.txt).filter(function (k) { return state.cv.txt[k].trim() !== String(txtBase(c, k)).trim() && !(txtBase(c, k) && state.cv.txt[k] === state.cv.was[k]); });
 }
 /* writes 1 typed text to the card; returns what is wrong, or "" */
 function putText(c, k, v) {
@@ -1631,6 +1636,8 @@ function saveText(keys) {
   var e; if (bad) { e = document.getElementById("cvErr"); if (e) { e.textContent = bad; if (e.scrollIntoView) e.scrollIntoView({ block: "nearest" }); } return false; }
   if (!canCost()) put = put.filter(function (k) { return k === "comment" || k.slice(0, 2) === "c:"; });
   put.forEach(function (k) { if (!bad && (k.slice(0, 2) === "s:" && !stepById(c, k.slice(2)) || k.slice(0, 2) === "c:" && txtBase(c, k) === "")) bad = putText(c, k, state.cv.txt[k]); });
+  /* someone else changed the same text while this one was typed: it is shown first, and the next Save writes over it */
+  put.forEach(function (k) { var b = txtBase(c, k), w = state.cv.was[k]; if (w === undefined || String(w).trim() === String(b).trim() || String(b).trim() === state.cv.txt[k].trim()) return; state.cv.was[k] = b; bad = (bad ? bad + " " : "") + (k === "title" ? "The title" : k === "desc" ? "The description" : k === "asked" ? "Asked by" : k.slice(0, 2) === "s:" ? "The step" : "The comment") + " was changed by someone else while you were typing. It now says: \u201c" + (b || "nothing") + "\u201d. Press Save again to put yours in its place, or Cancel to keep theirs."; });
   if (bad) { e = document.getElementById("cvErr"); if (e) { e.textContent = bad; if (e.scrollIntoView) e.scrollIntoView({ block: "nearest" }); } return false; }
   save(); put.forEach(function (k) { putText(c, k, state.cv.txt[k]); delete state.cv.txt[k]; });
   return true;
@@ -1664,7 +1671,7 @@ function popHtml(c) {
   return "";
 }
 function cardDetail(id) {
-  var c = cardById(id), v = cv4(id), T = v.txt, free = !canCost(); stepIds(c);
+  var c = cardById(id), v = cv4(id), T = v.txt, free = !canCost(); stepIds(c); cvWas(c, v);
   var lines = D.items.filter(function (l) { return l.card === id; }), payOf = payOfCard(id), fixedJob = !!payOf || free;
   var linkable = lines.slice(); c.steps.forEach(function (s) { var x = s.item && itemById(s.item); if (x && linkable.indexOf(x) < 0) linkable.push(x); });
   var linkSel = function (s, i) { if (!linkable.length || free) return ""; var cur = s.item && (s.act === "yes" || s.act === "book") ? s.item + ":" + s.act : ""; return '<div class="lnk"><select class="sel slink' + (cur ? "" : " slink-none") + '" data-slink="' + id + ":" + i + '" data-sid="' + esc(s.id) + '" aria-label="What ticking this step does"><option value="">Ticking it changes no item</option>' + linkable.map(function (x) { return [["yes", "Client said yes"], ["book", "Booked"]].map(function (a) { var vv = x.id + ":" + a[0]; return '<option value="' + vv + '"' + (vv === cur ? " selected" : "") + ">Ticks " + a[1] + " on " + esc(sn(x)) + "</option>"; }).join(""); }).join("") + "</select></div>"; };
@@ -1726,6 +1733,7 @@ function cardAgain(sel) { var id = state.cv.id; renderAll(); if (!cardById(id)) 
 function setDue(c, d) {
   if (c.due === d) return; clog(c, "Final deadline changed from " + (dShort(c.due) || "none") + " to " + (dShort(d) || "none"));
   c.due = d; if (/ \| [^|]+$/.test(c.title)) c.title = c.title.replace(/ \| [^|]+$/, " | " + (d ? dShort(d) : "no date"));
+  if (state.cv && state.cv.id === c.id && state.cv.was.title !== undefined && state.cv.txt.title !== state.cv.was.title) state.cv.was.title = c.title; /* my own pick, not someone else's change */
 }
 function moveForm(id) {
   var c = cardById(id), back = function () { openDlg(cardDetail(id)); };

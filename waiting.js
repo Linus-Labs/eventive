@@ -62,11 +62,16 @@ var WAITING = (function () {
 
   /* 1 value in words. x = {kind, job, r: the record as it would be, par: the object the value sits in} */
   var PCT = { markup: 1, gstRate: 1, svcRate: 1, svc: 1, pct: 1 }, MONEY = { price: 1, unitPrice: 1, amt: 1, net: 1, gst: 1, total: 1, ov: 1, charge: 1 }, PEOPLE = { owner: 1, lead: 1, by: 1, who: 1, doneBy: 1, members: 1, team: 1 };
+  /* the currency of a job's client prices, and our own, as the database has them: a change of either that is not saved yet does not count here */
+  function home() { var h = saved("settings", "main"); return (h && h.data.homeCur) || HC(); }
+  function jobCur(j) { return j ? (j.priceCur === "home" ? home() : j.cur || home()) : home(); }
+  function inCur(v, c) { return (c && c !== home() ? c + " " : "") + money(v); }
+  function jobCash(v, k) { var h = saved("jobs", k); return h || !J(k) ? inCur(v, jobCur(h && h.data)) : cp(v, k); }
   function cash(v, k, x) {
-    var par = x.par || {}; if (x.kind === "cinvoices" && x.at === "rec") return curTxt(v, HC()); /* what landed in our bank and the bank's charge are in our own currency; cur is what the client paid, in the currency of the invoice */
-    var cur = par.cur || (x.kind === "cinvoices" || x.kind === "supInv" ? x.r.cur : "");
-    if (cur) return curTxt(v, cur); if (x.kind === "items" && (k === "ov" || x.at === "extras" || x.at === "costs")) return money(v);
-    return x.job && J(x.job) && x.kind !== "supInv" && x.kind !== "quotes" ? cp(v, x.job) : money(v);
+    var par = x.par || {}; if (x.kind === "cinvoices" && x.at === "rec") return inCur(v, home()); /* what landed in our bank and the bank's charge are in our own currency; cur is what the client paid, in the currency of the invoice */
+    var cur = par.cur || (x.kind === "cinvoices" || x.kind === "supInv" || x.kind === "quotes" ? x.r.cur : x.kind === "jobs" ? jobCur(x.r) : "");
+    if (cur) return inCur(v, cur); if (x.kind === "items" && (k === "ov" || x.at === "extras" || x.at === "costs")) return money(v);
+    return x.job && J(x.job) && x.kind !== "supInv" && x.kind !== "quotes" ? jobCash(v, x.job) : money(v);
   }
   function txt(k, v, x) {
     var r = x.r || {}, h;
@@ -75,7 +80,7 @@ var WAITING = (function () {
     if (Array.isArray(v)) return v.length ? v.map(function (y) { return isObj(y) ? phrase(y, k, x) : txt(k, y, x); }).join(isObj(v[0]) ? "; " : ", ") : "nothing";
     if (isObj(v)) return phrase(v, k, x);
     if (typeof v === "number") {
-      if (k === "cur") return curTxt(v, r.cur || HC());
+      if (k === "cur") return inCur(v, r.cur || home());
       if (PCT[k]) return v + "%"; if (k === "stage" && x.kind === "jobs") { h = (r.stages || (J(x.job) || {}).stages || [])[v]; return h ? h.t : String(v + 1); }
       if (own(MONEY, k)) return cash(v, k, x); return k === "rate" ? String(v) : v.toLocaleString("en-SG", { maximumFractionDigits: 6 });
     }
@@ -88,7 +93,7 @@ var WAITING = (function () {
     if (k === "of" && x.kind === "cinvoices") { h = ivById(x.job, v); return h ? h.no || h.what : v; }
     if (k === "paper") { h = paperOf(x.job, v); return h ? h.no : v; } if (k === "prov") return provName(x.job, v); if (k === "term") { h = termById(x.job, v); return h ? h.t || h.name || termWords(h) : v; }
     if (k === "g") return { signed: "The signed quotation", change: "The changes" }[v] || v; if (k === "basis") return { price: "1 price for all of it", unit: "Price of 1, times the quantity", markup: "Our cost plus mark-up" }[v] || v;
-    if (k === "role" && x.kind === "people") return ROLES[v] || v; if (k === "opens") return VIEWS[v] || v; if (k === "priceCur" && v === "home") return HC();
+    if (k === "role" && x.kind === "people") return ROLES[v] || v; if (k === "opens") return VIEWS[v] || v; if (k === "priceCur" && v === "home") return home();
     if (k === "prices") return { before: "before GST", "with": "with GST", pp: "plus plus", nett: "nett", unknown: "not stated" }[v] || v;
     if (/^\d{4}-\d\d-\d\d$/.test(v)) return dLong(v); if (/^\d{4}-\d\d-\d\dT\d\d:\d\d/.test(v)) return dtShort(v);
     return v;
@@ -173,7 +178,9 @@ var WAITING = (function () {
   /* ---------- drawing ---------- */
   function wrap(html, long) { return long ? '<div class="wt-long" tabindex="0">' + html + "</div>" : html; }
   function val(row, v, side) {
-    var x = side === "here" ? row.here : side === "old" ? row.old : row.now, c = { kind: v.op.kind, job: v.job, r: side === "now" ? v.goal : side === "here" ? v.r || {} : v.was, par: row.par, at: row.path[0].k };
+    var x = side === "here" ? row.here : side === "old" ? row.old : row.now, r = side === "now" ? v.goal : side === "here" ? v.r || {} : v.was,
+      /* each column reads the amount with the currency that stands beside it in that same column */
+      c = { kind: v.op.kind, job: v.job, r: r, par: at(r, row.path.slice(0, -1)) || row.par, at: row.path[0].k };
     if (row.order) return side === "now" ? "A new order" : "";
     if (x === undefined && row.gone && side === "now") return '<span class="wt-out">Taken out</span>'; if (blank(x) && x !== false && !(row.k === "price" && x === 0)) return '<span class="wt-none">' + (row.k === "price" ? "no price" : "nothing") + "</span>";
     var t = txt(row.k, x, c); if (side !== "now" || typeof row.old !== "string" || typeof row.now !== "string" || t.length < 40) return wrap(esc(t), t.length > 320);
@@ -208,8 +215,8 @@ var WAITING = (function () {
   }
   /* before a delete: what goes with it */
   function holds(kind, r, job) {
-    var a = []; if (kind === "items") { var p = linePrice(r), c = lineCost(r); a.push(ST[r.st] || ""); if (typeof p === "number") a.push("client price " + cp(p, r.job)); if (c !== null) a.push("our cost " + money(c)); }
-    else if (kind === "papers") a.push("amount " + cp(paperAmt(job, r), job)); else if ((kind === "cinvoices" || kind === "supInv") && typeof r.total === "number") a.push("total " + curTxt(r.total, r.cur)); else if (kind === "cards") a.push(r.steps.length + (r.steps.length === 1 ? " step" : " steps"), r.owner ? "owner " + P(r.owner) : "");
+    var a = []; if (kind === "items") { var p = linePrice(r), c = lineCost(r); a.push(ST[r.st] || ""); if (typeof p === "number") a.push("client price " + jobCash(p, r.job)); if (c !== null) a.push("our cost " + money(c)); }
+    else if (kind === "papers") a.push("amount " + jobCash(paperAmt(job, r), job)); else if ((kind === "cinvoices" || kind === "supInv") && typeof r.total === "number") a.push("total " + inCur(r.total, r.cur)); else if (kind === "cards") a.push(r.steps.length + (r.steps.length === 1 ? " step" : " steps"), r.owner ? "owner " + P(r.owner) : "");
     a = a.filter(Boolean); return "It leaves the app" + (a.length ? " with everything on it: " + a.join(", ") : "") + ". An Admin can bring it back.";
   }
   function box(w) {

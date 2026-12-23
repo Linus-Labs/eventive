@@ -21,12 +21,19 @@
   }
   function say(t) { box.querySelector("span").textContent = t; }
   function unsaved() { try { return !!LIVE.unsaved(); } catch (e) { return false; } }
+  /* Something of the person can still be brought back, but only on this page: it asks first, and the next press goes on. asked: what the last press was told about */
+  var asked = "", askedAt = 0;
+  function left() { try { return LIVE.leftOver(); } catch (e) { return ""; } }
   function load(n) {
     clearTimeout(waitT); if (!box) return; var b = box.querySelector(".btn");
     if (unsaved()) {
       /* a change on its way is saved within a moment; something half typed waits for the person */
       if (n < 25) { b.disabled = true; say("Saving first"); waitT = setTimeout(function () { load(n + 1); }, 200); return; }
       b.disabled = false; say("Something is not saved yet. Save it or clear it, then load the new version."); return;
+    }
+    b.disabled = false; var l = left(); if (l && (l !== asked || Date.now() - askedAt > 60000)) {
+      asked = l; askedAt = Date.now(); if (l === "form") toast("What you typed in the form is still here.", true, true);
+      say(l === "form" ? "You closed a form without saving it. Bring it back first, or press Load it again to lose it." : "A message with your own work is still open. Answer it first, or press Load it again to lose it."); return;
     }
     try { sessionStorage.setItem(KEY, JSON.stringify({ v: newest, at: Date.now() })); } catch (e) { } location.reload();
   }

@@ -266,7 +266,7 @@ var LIVE = (function () {
   function pending() { if (!started) return false; scan(); return sending || asking() || diff().length > 0; }
   /* what a save asks for 1 record: the version it stands on, and per field what was there and what is wanted */
   function tryOf(op) {
-    var key = K(op.kind, op.id), s = S.get(key), g = GONE.get(key), w = W.get(key), a = { key: key, kind: op.kind, id: op.id, job: w ? w.job : (s || {}).job || "", act: op.del ? "del" : op.undel ? "undel" : s ? "set" : "new", ver: op.ver || 0, was: {}, set: {}, ord0: (s || g || {}).ord, ord: O.get(key), open: true };
+    var key = K(op.kind, op.id), s = S.get(key), g = GONE.get(key), w = W.get(key), a = { key: key, kind: op.kind, id: op.id, job: w ? w.job : (s || {}).job || "", act: op.del ? "del" : op.undel ? "undel" : s ? "set" : "new", ver: op.ver || 0, at: Date.now(), was: {}, set: {}, ord0: (s || g || {}).ord, ord: O.get(key), open: true };
     if (a.act === "set" || a.act === "new") changed(s ? s.s : {}, w.s).forEach(function (k) { a.was[k] = s && own(s.s, k) ? s.s[k] : null; a.set[k] = own(w.s, k) ? w.s[k] : null; });
     return a;
   }
@@ -302,7 +302,15 @@ var LIVE = (function () {
   }
   function judgeRows(rows) { return judge(newest(rows).map(function (r) { return { kind: r.kind, id: r.id, ver: r.ver || 0, tries: SENT.get(K(r.kind, r.id)) || [] }; })); }
   /* what this page's own work on a record stands on: the snapshot, or a save without an answer that turns out to be in the database */
-  function baseOf(key, r, sc) { var b = S.get(key) || GONE.get(key) || null, l = SENT.get(key) || []; for (var i = l.length - 1; i >= 0; i--) if ((l[i].act === "set" || l[i].act === "new") && taken(l[i], r, sc)) return over(b, l[i]); return b; }
+  function baseOf(key, r, sc) { var b = S.get(key) || GONE.get(key) || null, a = arrived(SENT.get(key) || [], r, sc); return a ? over(b, a) : b; }
+  /* is everything save a asked for in the row */
+  function full(a, sc) { return Object.keys(a.set).every(function (k) { return own(sc, k) && a.set[k] !== null ? sameText(a.set[k], sc[k]) : !own(sc, k) && (a.set[k] === null || EMPTY.test(a.set[k])); }); }
+  /* Which of my saves is it that the database has? First the one the row holds in full. The history comes second: it cannot tell 2 of my own apart when a part is hidden from me.
+     Otherwise the oldest, so a later edit of mine is still seen as mine */
+  function arrived(l, r, sc) {
+    var c = l.filter(function (a) { return (a.act === "set" || a.act === "new") && taken(a, r, sc); });
+    return c.filter(function (a) { return full(a, sc); })[0] || c.filter(function (a) { return a.hit === true; })[0] || c[0] || null;
+  }
   function settled(key, ver) { var l = (SENT.get(key) || []).filter(function (a) { return a.ver >= ver; }); if (l.length) SENT.set(key, l); else SENT.delete(key); }
   /* ---------- work that would be lost ----------
      1 answer for the browser's warning, the Mac app's Quit and the reload: a change not saved yet, a file going up, or something typed in a form, a card, a note or a new card. */
@@ -315,6 +323,9 @@ var LIVE = (function () {
   }
   function loose() { var n = state.noteD, b = state.addBox, e = document.querySelector("[data-ednin]"); return !!(n && n.t && n.t.trim()) || !!(b && b.title && b.title.trim()) || !!(e && moved(e)); }
   function unsaved() { return started && (pending() || uploads.some(function (u) { return u.state === "up"; }) || formOpen() || loose()); }
+
+  /* What a new version would lose although nothing waits to be saved: a form closed by accident that can still come back, and a message with the person's own words or choice */
+  function leftOver() { return !started ? "" : lostDraft || lostForm || lostKeep ? "form" : says.some(function (n) { return n.mine; }) ? "message" : ""; }
 
   /* ---------- kept on this device until the database has it ----------
      A change is written here before it is sent and taken out after the answer, so a crash or a reload with no internet loses nothing: what is not sent, what is on
@@ -329,14 +340,16 @@ var LIVE = (function () {
   }
   function drafts() {
     var o = {}, any = false, c = cardDirty(), n = state.noteD, b = state.addBox;
-    o.cv = drafts0.slice(); if (c.length) { o.cv.push({ id: state.cv.id, txt: {}, ns: state.cv.ns || null }); c.forEach(function (k) { o.cv[o.cv.length - 1].txt[k] = state.cv.txt[k]; }); } any = o.cv.length > 0;
+    o.cv = drafts0.slice(); if (c.length) { o.cv.push({ id: state.cv.id, txt: {}, was: {}, ns: state.cv.ns || null }); c.forEach(function (k) { var x = o.cv[o.cv.length - 1]; x.txt[k] = state.cv.txt[k]; if (state.cv.was[k] !== undefined) x.was[k] = state.cv.was[k]; }); } any = o.cv.length > 0;
     if (n && n.t && n.t.trim()) { any = true; o.note = n; } if (b && b.title && b.title.trim()) { any = true; o.add = b; }
     return any ? o : null;
   }
   /* 1 line for each record that is not settled: what it stood on (base), what is wanted (want), both only for the fields that changed, and the saves without an
      answer. all is the whole text, for a record that was deleted in between; thin leaves it out, when the person may no longer see everything in it */
+  /* a new card that was undone while its first save was on its way: that save can still land, so the deletion is remembered until no answer can come any more */
+  function ghosts(l) { return (l || []).filter(function (a) { return a.act === "new" && Date.now() - (a.at || 0) < 600000; }); }
   function unsent(thin) {
-    var ks = new Map(); diff().forEach(function (o) { ks.set(K(o.kind, o.id), 1); }); SENT.forEach(function (l, key) { if (l.some(function (a) { return a.open; })) ks.set(key, 1); }); if (FLY) FLY.forEach(function (a, key) { ks.set(key, 1); });
+    var ks = new Map(); SENT.forEach(function (l, key) { if (!W.has(key) && !S.has(key) && !GONE.has(key) && ghosts(l).length) ks.set(key, 1); }); diff().forEach(function (o) { ks.set(K(o.kind, o.id), 1); }); SENT.forEach(function (l, key) { if (l.some(function (a) { return a.open; })) ks.set(key, 1); }); if (FLY) FLY.forEach(function (a, key) { ks.set(key, 1); });
     return Array.from(ks.keys()).map(function (key) {
       var s = S.get(key), g = GONE.get(key), b = s || g, w = W.get(key), i = key.indexOf("|"), tr = (SENT.get(key) || []).concat(FLY && FLY.get(key) ? [FLY.get(key)] : []);
       var r = { kind: key.slice(0, i), id: key.slice(i + 1), job: (w || b || {}).job || "", st: s ? "live" : g ? "gone" : "new", ver: b ? b.ver : 0, ord0: b ? b.ord : null, ord: O.get(key), base: {}, want: {}, tr: tr };
@@ -348,7 +361,7 @@ var LIVE = (function () {
   /* true when it is on the device */
   function keep(thin) {
     if (!started || !uid) return line2;
-    var x = { tab: tabId, uid: uid, recs: unsent(thin), drafts: drafts() }; if (aside.length) x.typed = aside; var t = JSON.stringify(x), any = x.recs.length || x.drafts || x.typed; if (t === lastKept) return line2; lastKept = t; x = JSON.parse(t);
+    var x = { tab: tabId, uid: uid, money: !!who.money, recs: unsent(thin), drafts: drafts() }; if (aside.length) x.typed = aside; var t = JSON.stringify(x), any = x.recs.length || x.drafts || x.typed; if (t === lastKept) return line2; lastKept = t; x = JSON.parse(t);
     line2 = line2.then(function () { return onDisk("readwrite", function (st) { return any ? st.put(x) : st.delete(x.tab); }); }).then(function () { diskIs(true); return true; }, function () { if (lastKept === t) lastKept = ""; if (any) diskIs(false); return false; }); return line2;
   }
   /* the device cannot keep anything: that is said once, and the mark at the top says it for as long as it is so */
@@ -360,17 +373,34 @@ var LIVE = (function () {
   /* What earlier pages of this person left behind, 1 page after the other. A page that is still open keeps its own: its line is taken over only when that page is gone */
   var bringing = Promise.resolve(), older = 0; /* older: pages whose work is not back yet */
   function takeOver() {
-    var my = epoch, me1 = uid, on = function () { return my === epoch && started; }; onDisk("readonly", function (st) { return st.getAll(); }).then(function (all) {
+    var my = epoch, me1 = uid, on = function () { return my === epoch && started; }, slow = null;
+    var read = function () { return onDisk("readonly", function (st) { return st.getAll(); }).then(function (all) { unsay(slow); return all; }, function () {
+      if (!on()) return []; if (!slow) slow = tell("bad", "The work kept on this device could not be read yet.", "If you had changes that were not saved, they are still on this device. The app keeps trying."); return new Promise(function (ok) { setTimeout(ok, 2000); }).then(function () { return on() ? read() : []; });
+    }); };
+    read().then(function (all) {
       all.filter(function (x) { return x.uid === me1 && x.tab !== tabId; }).forEach(function (x) {
         var began = false, one = function () {
           return on() ? onDisk("readonly", function (st) { return st.get(x.tab); }).then(function (y) {
-            if (!y) return; return calm().then(function () { return level(y); }).then(function () { return judge((y.recs || []).map(function (r) { var s = S.get(K(r.kind, r.id)); return { kind: r.kind, id: r.id, ver: s ? s.ver : 0, tries: r.tr || [] }; })); }).then(calm).then(function () { if (!on()) return; began = true; bring(y); return keep(); }).then(function (kept) { if (kept === true && on()) return onDisk("readwrite", function (st) { return st.delete(y.tab); }); });
+            if (!y) return; var z = sift(y); y = z.good; if (!y) { cannotRead(); return; } return calm().then(function () { return level(y); }).then(function () { return judge((y.recs || []).map(function (r) { var s = S.get(K(r.kind, r.id)); return { kind: r.kind, id: r.id, ver: s ? s.ver : 0, tries: r.tr || [] }; })); }).then(calm).then(function () { if (!on()) return; began = true; var odd = bring(y); if (odd.length) { z.bad = z.bad || { tab: y.tab, uid: y.uid, money: y.money }; z.bad.recs = (z.bad.recs || []).concat(odd); } if (z.bad) cannotRead(); return keep(); }).then(function (kept) { if (kept === true && on()) return onDisk("readwrite", function (st) { return z.bad ? st.put(z.bad) : st.delete(y.tab); }); });
           /* no internet just now, or the device is slow: the work stays where it is, and this is tried again */
           }).catch(function () { return began ? null : new Promise(function (ok) { setTimeout(ok, 1500); }).then(one); }) : null;
         }, end = function () { if (my === epoch) { older--; paint(); } }, go = function () { if (!on()) return; older++; paint(); bringing = bringing.then(one, one).then(end, end); return bringing; };
         if (navigator.locks) navigator.locks.request("eventive-" + x.tab, go).catch(function () { }); else go();
       });
     }).catch(function () { });
+  }
+  function cannotRead() { tell("mix", "Some of the work kept on this device cannot be read.", "It stays on this device, and nothing else is held up by it. If a change of yours is missing, make it once more."); }
+  /* Kept work in 2 parts: what has the form this page knows, and what has not. The second stays on the device as it is. good is null when there is nothing to bring */
+  function sift(y) {
+    var bad = { tab: y.tab, uid: y.uid, money: y.money }, no = false, part = function (a, f, put) { if (a === undefined || a === null) return []; if (!Array.isArray(a)) { no = true; put(a); return []; } var b = a.filter(function (x) { return !f(x); }); if (b.length) { no = true; put(b); } return a.filter(f); };
+    var words = function (o) { return isObj(o) && Object.keys(o).every(function (k) { return typeof o[k] === "string"; }); }, d = y.drafts, dd = {}, bd = {};
+    var g = { tab: y.tab, uid: y.uid, money: y.money, recs: part(y.recs, function (r) { return isObj(r) && RANK.indexOf(r.kind) >= 0 && typeof r.id === "string" && Array.isArray(r.tr) && r.tr.every(function (a) { return isObj(a) && isObj(a.set) && isObj(a.was); }) && (r.del === true || (isObj(r.want) && isObj(r.base))); }, function (b) { bad.recs = b; }),
+      typed: part(y.typed, function (x) { return isObj(x) && typeof x.v === "string"; }, function (b) { bad.typed = b; }) };
+    if (d !== undefined && d !== null && !isObj(d)) { no = true; bad.drafts = d; } else if (d) {
+      dd.cv = part(d.cv, function (c) { return isObj(c) && typeof c.id === "string" && words(c.txt); }, function (b) { bd.cv = b; });
+      [["note", "t"], ["add", "title"]].forEach(function (k) { var x = d[k[0]]; if (x === undefined || x === null) return; if (isObj(x) && typeof x[k[1]] === "string") dd[k[0]] = x; else { no = true; bd[k[0]] = x; } }); if (Object.keys(bd).length) bad.drafts = bd;
+    }
+    g.drafts = dd; if (!g.typed.length) delete g.typed; return { good: g.recs.length || g.typed || dd.note || dd.add || (dd.cv || []).length || !no ? g : null, bad: no ? bad : null };
   }
   /* The other page may have seen more than this one: then this one first gets the newest rows. Without them a deletion of a record that is not here yet would be forgotten */
   function level(y) {
@@ -381,35 +411,102 @@ var LIVE = (function () {
   /* Puts kept work on top of what is here now, each field against what it stood on when it was made. What has changed since, in the database or by another page of
      this person, is put together part by part, and what cannot be is said. */
   function bring(y) {
-    scan(); var kinds = {}, n = 0, lost = [], lone = [];
-    (y.recs || []).forEach(function (r) {
-      if (!r.want) return; var key = K(r.kind, r.id), s = S.get(key), w = W.get(key), cur = find(r.kind, r.id), now = { ver: s ? s.ver : 0, ord: s ? s.ord : 0 }, hit = null, i; kinds[r.kind] = 1; n++;
-      if (s) for (i = r.tr.length - 1; i >= 0 && !hit; i--) if ((r.tr[i].act === "set" || r.tr[i].act === "new") && taken(r.tr[i], now, s.s)) hit = r.tr[i];
+    scan(); var kinds = {}, n = 0, lost = [], lone = [], odd = [], falls = [];
+    /* shut: this was typed while client prices could be seen, and now they cannot. Old words then never come back with a number in them */
+    var shut = !who.money && y.money !== false, cut1 = false, hid = function (s) { if (!shut || !/\d/.test(s)) return s; cut1 = true; return String(s).replace(/\d(?:[\d.,]*\d)?/g, "(hidden)"); };
+    var one = function (r) {
+      var key = K(r.kind, r.id), s = S.get(key), w = W.get(key), cur = find(r.kind, r.id), now = { ver: s ? s.ver : 0, ord: s ? s.ord : 0 }, hit = null; kinds[r.kind] = 1; n++;
+      if (s) hit = arrived(r.tr, now, s.s);
       /* a save of it may still arrive: the database takes it only on the version it was made for. It counts here only when that work is on this page too, or its arrival would look like something I took out */
       var late = function () { var l = r.tr.filter(function (a) { return a.ver >= now.ver; }); l.forEach(function (a) { a.open = false; }); if (l.length) SENT.set(key, (SENT.get(key) || []).concat(l)); };
-      if (r.del) { if (!cur) return; if (s && s.ver === (hit ? hit.ver + 1 : r.ver) && !changed(s.s, w ? w.s : {}).length) { takeOut(r.kind, r.id); late(); } else lost.push({ key: key, kind: r.kind, id: r.id, delMine: true, seen: texts(r.kind, cur) }); return; }
+      if (r.del) { if (!cur) { n--; if (!s && !GONE.has(key) && ghosts(r.tr).length) { ghosts(r.tr).forEach(function (a) { a.open = false; }); SENT.set(key, (SENT.get(key) || []).concat(ghosts(r.tr))); } return; } if (s && s.ver === (hit ? hit.ver + 1 : r.ver) && !changed(s.s, w ? w.s : {}).length) { takeOut(r.kind, r.id); late(); } else lost.push({ key: key, kind: r.kind, id: r.id, delMine: true, seen: texts(r.kind, cur) }); return; }
+      if (shut) { if (r.st !== "new") delete r.all; ["log", "hist"].forEach(function (k) { if (!r.want[k]) return; var b = un(r.base[k]) || []; r.want[k] = JSON.stringify(un(r.want[k]).map(function (e) { if (b.some(function (x) { return same(x, e); })) return e; return Object.assign({}, e, { t: hid(String(e.t || "")) }, e.o !== undefined ? { o: "(hidden)", n: "(hidden)" } : {}); })); }); }
       if (!r.all && r.st === "new") { r.all = {}; Object.keys(r.want).forEach(function (k) { if (r.want[k] !== null) r.all[k] = r.want[k]; }); }
       var whole = function () { var d = {}; if (!r.all) return null; Object.keys(r.all).forEach(function (k) { d[k] = un(r.all[k]); }); if (r.h !== undefined) d._h = r.h; dress(r.kind, d); return d; }, d = whole();
       if (!cur) {
-        if (!d) { Object.keys(r.want).forEach(function (k) { var v = un(r.want[k]); if (typeof v === "string" && v.length > 3) lone.push(v); }); return; }
+        if (!d) { Object.keys(r.want).forEach(function (k) { var v = un(r.want[k]); if (typeof v === "string" && v.length > 3) lone.push(hid(v)); }); return; }
         /* deleted by me and taken back before the answer came: it goes back */
         var mineDel = !s && r.st === "live" ? r.tr.filter(function (a) { return a.act === "del"; }).pop() : null; if (mineDel) GONE.set(key, { ver: mineDel.ver + 1, ord: r.ord0, job: r.job, h: r.h, s: over({ s: r.all }, { set: r.base }).s });
         if (!s && (r.st !== "live" || mineDel)) { if (r.st === "gone") GONE.set(key, { ver: r.ver, ord: r.ord0, job: r.job, h: r.h, s: over({ s: r.all }, { set: r.base }).s }); putIn(r.kind, r.id, r.job, d); O.set(key, typeof r.ord === "number" ? r.ord : 0); late(); return; }
         /* deleted since. The number of the deletion is at least the next one; the database tells the right one when it is asked */
-        if (!s) GONE.set(key, { ver: r.ver + 1, ord: r.ord0, job: r.job, h: r.h, s: over({ s: r.all }, { set: r.base }).s }); lost.push({ key: key, kind: r.kind, id: r.id, job: r.job, whole: r.all, label: nameOf(r.kind, d) }); return;
+        if (!s) GONE.set(key, { ver: r.ver + 1, ord: r.ord0, job: r.job, h: r.h, s: over({ s: r.all }, { set: r.base }).s }); if (who.role === "freelancer") { offCard(key, nameOf(r.kind, d), r.base, r.want); return; } lost.push({ key: key, kind: r.kind, id: r.id, job: r.job, whole: r.all, label: nameOf(r.kind, d) }); return;
       }
-      late(); var cs = texts(r.kind, cur);
+      late(); var cs = texts(r.kind, cur), full = r.all ? over({ s: r.all }, { set: r.base }).s : null, i0 = lost.length;
       Object.keys(r.want).forEach(function (k) { put1(r.kind, r.id, cur, k, hit && own(hit.set, k) ? hit.set[k] : r.base[k], r.want[k], cs[k], key, lost); }); dress(r.kind, cur);
+      if (r.kind === "items") { var y1 = yesRule(full || r.base, r.all || r.want, cs, !!s && s.ver !== r.ver && !(hit && s.ver === hit.ver + 1), !!full); if (y1) falls.push({ key: key, id: r.id, how: y1, b: full || r.base, m: r.all || r.want, t: cs }); }
+      if (r.kind === "cinvoices") twiceSay(key, r.id, r.base, r.want, cs);
+      if (shut) lost.splice(i0).forEach(function (x) { if (!x.path || x.path[0] === "~ord" || !numbered1(x.mine)) lost.push(x); else lone.push((x.label ? cap(x.label) + ", " : "") + fieldOf(x.path) + ": " + hid(show(x.mine))); });
       var o0 = hit ? hit.ord : r.ord0, o1 = O.get(key); if (typeof r.ord === "number" && r.ord !== o0 && r.ord !== o1) { if (o1 === o0) O.set(key, r.ord); else lost.push({ key: key, kind: r.kind, id: r.id, path: ["~ord"], mine: r.ord, theirs: o1, label: nameOf(r.kind, cur) }); }
+    };
+    /* 1 record that does not fit never holds up the others: it stays on the device */
+    (y.recs || []).forEach(function (r) { try { one(r); } catch (e) { odd.push(r); if (window.console) console.warn("kept work: " + (e && e.message)); } });
+    if (y.recs && y.recs.length) { sort(kinds); tidy(); lost = decide(falls, lost); scan(true); if (lost.length) say(lost); }
+    var f = y.drafts || {}, nd = state.noteD, free = !canCost(), numb = function (t) { return shut && /\d/.test(t); };
+    if (f.note) { if (numb(f.note.t)) lone.push(hid(f.note.t)); else if (!D.jobs[f.note.job] || free || (nd && nd.t && nd.job !== f.note.job)) lone.push(f.note.t); else if (nd && nd.t) nd.t += "\n" + f.note.t; else state.noteD = f.note; }
+    if (f.add) { if (numb(f.add.title)) lone.push(hid(f.add.title)); else if (free || (state.addBox && state.addBox.title)) lone.push(f.add.title); else state.addBox = f.add; }
+    (f.cv || []).forEach(function (c) {
+      var there = cardById(c.id), t = {}, was = {}, w0 = c.was || {}; Object.keys(c.txt).forEach(function (k) { if (there && fits(there, k) && !numb(c.txt[k] + (w0[k] || ""))) { t[k] = c.txt[k]; if (w0[k] !== undefined) was[k] = w0[k]; } else lone.push(hid(c.txt[k])); }); if (!Object.keys(t).length) return;
+      var old = drafts0.filter(function (x) { return x.id === c.id; })[0]; if (!old) drafts0.push({ id: c.id, txt: t, was: was, ns: c.ns }); else join1(old, t, was, there);
+      draftSay[c.id] = tell("mix", "You were writing on a card when the app closed.", "What you typed on " + nameOf("cards", there) + " is still here.", "Open the card", function () {
+        delete draftSay[c.id]; if (cardById(c.id)) { if (state.cv && state.cv.id === c.id) state.cv = null; openDlg(cardDetail(c.id)); return; }
+        /* deleted since: the words are shown instead */
+        drafts0 = drafts0.filter(function (x) { if (x.id !== c.id) return true; noPlace(Object.keys(x.txt).map(function (k) { return x.txt[k]; })); return false; });
+      }, { opens: true, of: c.id });
     });
-    if (n) { sort(kinds); tidy(); scan(true); if (lost.length) say(lost); }
-    var f = y.drafts || {}, nd = state.noteD, free = !canCost();
-    if (f.note) { if (!D.jobs[f.note.job] || free || (nd && nd.t && nd.job !== f.note.job)) lone.push(f.note.t); else if (nd && nd.t) nd.t += "\n" + f.note.t; else state.noteD = f.note; }
-    if (f.add) { if (free || (state.addBox && state.addBox.title)) lone.push(f.add.title); else state.addBox = f.add; }
-    (f.cv || []).forEach(function (c) { var there = cardById(c.id), t = {}; Object.keys(c.txt).forEach(function (k) { if (there && (!free || k === "comment" || k.slice(0, 2) === "c:")) t[k] = c.txt[k]; else lone.push(c.txt[k]); }); if (Object.keys(t).length) { drafts0.push({ id: c.id, txt: t, ns: c.ns }); draftSay[c.id] = tell("mix", "You were writing on a card when the app closed.", "What you typed on " + nameOf("cards", there) + " is still here.", "Open the card", function () { delete draftSay[c.id]; if (cardById(c.id)) openDlg(cardDetail(c.id)); }); } });
-    var typed = (y.typed || []).map(function (x) { return (x.l ? x.l + ": " : "") + x.v; }).concat(lone);
-    if (typed.length) tell("mix", y.typed ? "You were typing when what you may see was changed." : "Something you were typing when the app closed has no place any more.", "Copy it if you need it: " + typed.join(" / "));
+    var typed = (y.typed || []).map(function (x) { return (x.l ? x.l + ": " : "") + hid(x.v); }).concat(lone);
+    if (typed.length) noPlace(typed, (y.typed ? "You were typing when what you may see was changed." : ""), cut1 ? " Numbers are left out, because you no longer see client prices." : "");
     redraw(); if (n) { if (!notice) toast("Changes that were not saved yet are back. They are being saved now.", true); send(); }
+    return odd;
+  }
+  function noPlace(l, title, more) { if (l.length) tell("mix", title || "Something you were typing when the app closed has no place any more.", "Copy it if you need it: " + l.join(" / ") + (more || ""), "", null, { mine: true }); }
+  /* is there a number a person reads in it: an amount or any other, but not a date or the number of a record */
+  function numbered1(v) { return typeof v === "number" || (typeof v === "string" ? /\d/.test(v) && !/^\d{4}-\d\d-\d\d(T[\d:.]+Z?)?$/.test(v) && !/^[a-z]+\d{6,}$/.test(v) : !!v && typeof v === "object" && Object.keys(v).some(function (k) { return k !== "id" && numbered1(v[k]); })); }
+  /* may this typed text go back in its box: the step or comment is still there, and this person may change it */
+  function fits(c, k) {
+    var two = k.slice(0, 2), has = function (a) { return (a || []).some(function (x) { return x.id === k.slice(2); }); }; if ((two === "s:" && !has(c.steps)) || (two === "c:" && !has(c.comments))) return false;
+    return (canCost() || k === "comment" || two === "c:") && (who.money || String(txtBase(c, k)).indexOf("(hidden)") < 0);
+  }
+  /* 2 windows had text for the same card. 2 comments become 1; of 2 texts for the same place the card keeps 1 and the other is shown to copy */
+  function join1(old, t, was, c) {
+    Object.keys(t).forEach(function (k) {
+      if (old.txt[k] === undefined) { old.txt[k] = t[k]; if (was[k] !== undefined) old.was[k] = was[k]; return; } if (old.txt[k].trim() === t[k].trim()) return; if (k === "comment") { old.txt[k] += "\n" + t[k]; return; }
+      tell("mix", "You typed 2 texts for the same place on a card, in 2 windows.", cap(nameOf("cards", c)) + ", " + ({ title: "title", desc: "description", asked: "asked by", newstep: "new step" }[k] || (k.slice(0, 2) === "s:" ? "a step" : "a comment")) + ": the card holds 1 of them. Copy the other if you need it: " + t[k], "", null, { mine: true });
+    });
+  }
+  /* A card is gone for a freelancer: they were taken off it, or it was deleted. Nothing of the card comes back; only what they wrote is shown, to copy */
+  function offCard(key, label, b, m) {
+    var fresh = function (k) { var a = un(b[k]) || []; return (un(m[k]) || []).filter(function (x) { return x && !a.some(function (y) { return same(x, y); }); }); }, say1 = fresh("comments").filter(function (x) { return x.who === who.person; }).map(function (x) { return x.t; }).concat(fresh("files").map(function (x) { return x.label || x.url; })).filter(Boolean);
+    tell("mix", cap(label || "a card") + " is no longer on your list.", say1.length ? "What you added to it was not saved. Copy it if you need it: " + say1.join(" / ") : "Your last change to it was not saved.", "", null, { of: key, mine: say1.length > 0 });
+  }
+  /* ---------- 1 decision that lies in several fields ----------
+     The client's yes, the price it was given to and the option it was for belong together. Put together field by field, a yes to 100 would lock a price of 150.
+     yesRule: "falls" = my yes stands on a price or option that has moved, "stays" = their yes came first and my price came after it, "" = no such thing.
+     moved: the item has a newer version by someone else. all: b is the whole item, so the price can be worked out; without that, or without the tick, any newer version counts as moved */
+  var DECIDE = ["st", "yes", "booked", "approved", "price", "priceAuto", "optPick"], PRICED = ["price", "priceAuto", "unitPrice", "markup", "svc", "basis", "follow", "pp", "nc", "optPick", "opts"];
+  function worth(s, pick) { try { var l = Object.assign({}, un1(s), { st: "quoted", approved: null, g: "change" }); if (pick) l.optPick = pick; var p = linePrice(l); return p === undefined ? null : p; } catch (e) { return NaN; } }
+  function yesRule(b, m, t, moved, all) {
+    var yb = un(b.yes), ym = un(m.yes), yt = un(t.yes), is = function (k, x, y) { return sameText(x[k], y[k]) || (!un(x[k]) && !un(y[k])); }, my = un(m.optPick) || ""; if (yb || !moved || !ym === !yt) return "";
+    if (ym) return !who.money || !all || !same(worth(b, my), worth(t, my)) || (!is("optPick", t, b) && !is("optPick", t, m)) || (!is("st", t, b) && !is("st", t, m)) ? "falls" : "";
+    return (who.money && all && !same(worth(b), worth(m))) || (!is("optPick", m, b) && !is("optPick", m, t)) ? "stays" : "";
+  }
+  function decide(l, lost) {
+    l.forEach(function (x) {
+      var it = find("items", x.id); if (!it) return; var falls = x.how === "falls", ks = falls ? DECIDE : PRICED, name = cap(nameOf("items", it)), my = un(x.m.yes) || {}, was = un(x.m.price), mine = worth(x.m);
+      if (falls) unYes(it); ks.forEach(function (k) { var v = un(x.t[k]); if (v === undefined) delete it[k]; else it[k] = v; }); dress("items", it); var now = linePrice(it), amt = function (p) { return p === null || p === undefined ? "no price" : cp(p, it.job); };
+      if (falls) hist(it, "The client's yes did not count: the item was changed at the same moment"); lost = lost.filter(function (z) { return z.key !== x.key || !z.path || ks.indexOf(z.path[0]) < 0; });
+      if (falls) tell("mix", name + " was changed while you recorded the client\u2019s yes.", (!who.money ? "You do not see its client price, and it may have changed, so the yes does not count yet. Ask someone who sees client prices, then record the yes again." : !same(was, now) ? "You recorded a yes to " + amt(was) + ". The client price is " + amt(now) + " now, so the yes does not count yet. Ask the client about this price, then record the yes again." : "The yes does not count yet. Look at the item, then record the yes again.") + (my.how ? " You had written: " + my.how : ""), "Open the item", function () { if (itemById(x.id)) itemDlg(x.id); }, { mine: true, opens: true, of: x.key + "|yes" });
+      else tell("mix", name + ": the client had just said yes.", who.money ? "Someone recorded the client\u2019s yes to " + amt(now) + " before your change" + (same(mine, now) ? "" : " to " + amt(mine)) + " was saved. The yes and its price are kept. To change the price now, open the item and correct it with a reason." : "The yes was recorded before your change of the option was saved. The yes is kept.", "Open the item", function () { if (itemById(x.id)) itemDlg(x.id); }, { mine: true, opens: true, of: x.key + "|yes" });
+    }); return lost;
+  }
+  /* 2 people wrote down the same bank payment before they saw each other's record. Both stay on the invoice; it is asked, and the row itself says so until 1 is gone */
+  function twiceSay(key, id, b, m, t) {
+    var v = find("cinvoices", id); if (!v) return; var old = un(b.rec) || [], isNew = function (x) { return !old.some(function (y) { return y.id === x.id; }) && (v.rec || []).some(function (y) { return y.id === x.id; }); }, th = (un(t.rec) || []).filter(isNew);
+    (un(m.rec) || []).filter(isNew).forEach(function (x) {
+      var y = th.filter(function (z) { return z.id !== x.id && sameMoney(x, z); })[0]; if (!y) return;
+      tell("mix", "The same money may be on " + (v.no || "an invoice") + " 2 times.", money(Math.abs(x.amt)) + " of " + dShort(x.date) + " with the bank reference " + x.ref + " was recorded by you and by someone else. Both are on the invoice and both count. If it is 1 payment, take yours off. If they are 2, close this message.", "Take mine off", function () {
+        var v1 = find("cinvoices", id), z = v1 && (v1.rec || []).filter(function (w) { return w.id === x.id; })[0]; if (!z) return; save(); v1.rec = v1.rec.filter(function (w) { return w !== z; }); clog(v1, "Record deleted: " + money(z.amt) + " of " + dShort(z.date)); renderAll(); soon(); toast("Your record of the money is taken off.");
+      }, { of: key + "|" + x.id });
+    });
   }
   /* 1 field: b is what my work stood on, m what I want, t what is there now. All 3 are texts */
   function put1(kind, id, cur, k, b, m, t, key, lost) {
@@ -419,8 +516,10 @@ var LIVE = (function () {
   }
   var cv0 = cv4;
   cv4 = function (id) {
-    var i = drafts0.map(function (x) { return x.id; }).lastIndexOf(id); if (i < 0) return cv0(id); var x = drafts0.splice(i, 1)[0]; state.cv = { id: id, txt: x.txt, pop: "", log: false, ns: x.ns };
-    unsay(draftSay[id]); delete draftSay[id]; return cv0(id);
+    /* once for each opening of the card: while it is open, drawing it again leaves the typed text alone */
+    var f = dlg.open && dlg.querySelector("[data-cardform]"), i = drafts0.map(function (x) { return x.id; }).lastIndexOf(id); if (i < 0 || (f && f.dataset.cardform === id && state.cv && state.cv.id === id)) return cv0(id);
+    var x = drafts0.splice(i, 1)[0], c = cardById(id), out = []; Object.keys(x.txt).forEach(function (k) { if (c && fits(c, k)) return; out.push(x.txt[k]); delete x.txt[k]; }); state.cv = { id: id, txt: x.txt, was: x.was || {}, pop: "", log: false, ns: x.ns };
+    unsay(draftSay[id]); delete draftSay[id]; noPlace(out); return cv0(id);
   };
   /* ---------- undo: takes back only what your last change touched ---------- */
   function takeBack(e) {
@@ -532,7 +631,9 @@ var LIVE = (function () {
   }
   /* a form that is open holds its own copy: changes wait until it is closed, then they are put together field by field */
   function inForm() { return dlg.open && (!!dlg.querySelector(".form-foot") || cardDirty().length > 0); }
-  function busy() { return typing() || inForm() || !!(state.edn) || !!(state.addBox && state.addBox.title && state.addBox.title.trim()); }
+  /* a new card half typed counts only while its box is on the screen. On another screen its text is kept and nothing has to wait for it */
+  function boxSeen() { var e = el("acTitle"); return !!(e && e.getClientRects().length && state.addBox && state.addBox.title && state.addBox.title.trim()); }
+  function busy() { return typing() || inForm() || !!(state.edn) || boxSeen(); }
   /* The newest row of each record, a deletion included. Of 2 with the same number the later one counts: the database sends a record again when only what a person may see of it changed */
   function newest(rows) { var m = new Map(); rows.forEach(function (r) { var k = K(r.kind, r.id), o = m.get(k); if (!o || (r.ver || 0) >= (o.ver || 0)) m.set(k, r); }); return Array.from(m.values()); }
   /* A row that is older than what this page knows is no news. My own saved change comes back with the same number: it is news only when the database worked something out itself */
@@ -562,10 +663,11 @@ var LIVE = (function () {
         var b0 = s || g || { ord: O.get(key), job: (w || {}).job, s: w ? w.s : {} }, mine0 = (SENT.get(key) || []).some(function (a) { return taken(a, r); }); GONE.set(key, { ver: r.ver || b0.ver || 0, ord: b0.ord, job: b0.job, s: b0.s, h: b0.h }); S.delete(key); settled(key, r.ver || 0);
         /* put back here in the meantime: it stays, and goes to the database as a restore */
         if (!w || mine0 || (!s && g)) return;
-        if (!s || changed(s.s, w.s).length || (O.get(key) !== undefined && O.get(key) !== s.ord)) lostAll.push({ key: key, kind: r.kind, id: r.id, job: w.job, whole: w.s, label: nameOf(r.kind, find(r.kind, r.id)) });
+        if (who.role === "freelancer") { if (s && changed(s.s, w.s).length) offCard(key, nameOf(r.kind, find(r.kind, r.id)), s.s, w.s); }
+        else if (!s || changed(s.s, w.s).length || (O.get(key) !== undefined && O.get(key) !== s.ord)) lostAll.push({ key: key, kind: r.kind, id: r.id, job: w.job, whole: w.s, label: nameOf(r.kind, find(r.kind, r.id)) });
         W.delete(key); takeOut(r.kind, r.id); return;
       }
-      var sc = texts(r.kind, r.data || {}), base = baseOf(key, r, sc), made = !s && !g && !w && (SENT.get(key) || []).some(function (a) { return a.act === "new"; }), h = (r.data || {})._h; settled(key, r.ver);
+      var sc = texts(r.kind, r.data || {}), base = baseOf(key, r, sc), made = !s && !g && !w && (SENT.get(key) || []).some(function (a) { return a.act === "new"; }), h = (r.data || {})._h, landed = (SENT.get(key) || []).some(function (a) { return (a.act === "set" || a.act === "new") && r.ver === a.ver + 1 && taken(a, r, sc); }); settled(key, r.ver);
       if (!w && (s || made)) {
         /* deleted here and not saved yet. If someone else changed it meanwhile, it stays */
         if (sameRow(sc, base.s, r.kind)) { /* a move of theirs counts when I take my deletion back */ if (typeof r.ord === "number" && O.get(key) === base.ord) O.set(key, r.ord); S.set(key, { ver: r.ver, ord: r.ord, job: r.job || "", s: Object.assign({}, base.s, sc), h: h }); return; }
@@ -580,18 +682,20 @@ var LIVE = (function () {
       } else if (cur) { graftVal(cur.v, data.v || []); }
       else putIn(r.kind, r.id, r.job, data);
       O.set(key, typeof r.ord === "number" ? r.ord : 0);
-      fresh.push({ key: key, kind: r.kind, id: r.id, job: r.job || "", ver: r.ver, ord: O.get(key), mine: mine, base: base || { s: {} }, h: h, own: !!s && s.ver === r.ver });
+      fresh.push({ key: key, kind: r.kind, id: r.id, job: r.job || "", ver: r.ver, ord: O.get(key), mine: mine, base: base || { s: {} }, h: h, own: !!s && s.ver === r.ver, landed: landed });
     });
     /* now D holds theirs, filled in as the screens need it. That is the snapshot; my own work goes on top of it */
-    sort(kinds); tidy(); var put = false;
+    sort(kinds); tidy(); var put = false, falls = [];
     fresh.forEach(function (f) {
       var ref = find(f.kind, f.id); if (!ref) return; var ts = texts(f.kind, ref), i0 = lostAll.length;
       S.set(f.key, { ver: f.ver, ord: f.ord, job: f.job, s: ts, h: f.h }); W.set(f.key, { kind: f.kind, id: f.id, job: f.job, s: ts }); if (!f.mine) return;
       changed(f.mine.s, f.base.s).forEach(function (k) { if (f.own) put1(f.kind, f.id, ref, k, ts[k], JSON.stringify(merge(un(f.base.s[k]), un(ts[k]), un(f.mine.s[k]), [k], [])), ts[k], f.key, lostAll); else put1(f.kind, f.id, ref, k, f.base.s[k], f.mine.s[k], ts[k], f.key, lostAll); }); dress(f.kind, ref); put = true;
+      if (f.kind === "items") { var y1 = yesRule(f.base.s, f.mine.s, ts, !f.own && !f.landed, !!f.base.s.id || !!f.base.s.st); if (y1) falls.push({ key: f.key, id: f.id, how: y1, b: f.base.s, m: f.mine.s, t: ts }); }
+      if (f.kind === "cinvoices") twiceSay(f.key, f.id, f.base.s, f.mine.s, ts);
       if (f.mine.ord === undefined || f.mine.ord === f.base.ord || f.mine.ord === f.ord || f.base.ord === undefined) return;
       if (f.ord === f.base.ord) O.set(f.key, f.mine.ord); else lostAll.push({ key: f.key, kind: f.kind, id: f.id, path: ["~ord"], mine: f.mine.ord, theirs: f.ord, label: nameOf(f.kind, ref), quiet: lostAll.slice(i0).some(function (x) { return x.path && x.path[0] === "list"; }) });
     });
-    if (put) { sort(kinds); tidy(); }
+    if (put) { sort(kinds); tidy(); } lostAll = decide(falls, lostAll);
     DONE = LR("done"); scan(true);
     if (lostAll.length) say(lostAll);
     if (redo) checkMe();
@@ -649,7 +753,7 @@ var LIVE = (function () {
       steps = undoStack.filter(function (e) { return e.chg && Array.from(e.chg.keys()).some(function (k) { return FLY.has(k); }); }).map(function (e) { var m = new Map(); e.chg.forEach(function (c, k) { m.set(k, Object.assign({}, c, { o: Object.assign({}, c.o), n: Object.assign({}, c.n), keys: Object.assign({}, c.keys) })); }); return { e: e, chg: m }; });
       return keep().then(function () { if (my !== epoch) return null; went = true; return rpc("push", { ops: ops, via: "app" }); }).then(function (r) {
         /* it may be this very save that arrived twice, and the second answer came: then the database holds what was sent */
-        if (my !== epoch || !r || !r.conflicts) return r; return judge(r.conflicts.map(function (c) { var a = FLY.get(K(c.kind, c.id)); return { kind: c.kind, id: c.id, ver: c.ver, tries: a ? [a] : [] }; })).then(function () { return r; });
+        if (my !== epoch || !r || !r.conflicts) return r; return judge(r.conflicts.map(function (c) { var a = FLY.get(K(c.kind, c.id)); return { kind: c.kind, id: c.id, ver: c.ver, tries: a ? (SENT.get(a.key) || []).concat(a) : [] }; })).then(function () { return r; });
       }).then(function (r) { if (my !== epoch) return; var sent = FLY; FLY = null; sending = false; lastErr = ""; return answer(r || {}, ops, sent, steps); });
     }).catch(function (e) {
       if (my !== epoch) return; sending = false;
@@ -670,7 +774,8 @@ var LIVE = (function () {
     }
     if (r.conflicts) {
       /* somebody saved first: put both together, then send again */
-      r.conflicts.forEach(function (c) { var key = K(c.kind, c.id), a = sent.get(key); if (a) { a.open = false; SENT.set(key, (SENT.get(key) || []).concat(a)); } });
+      /* This save may still be in the database, when the line sent it twice. The history or the whole row has to show that: 1 value that is the same proves nothing, and the rest would be lost without a word */
+      r.conflicts.forEach(function (c) { var key = K(c.kind, c.id), a = sent.get(key); if (!a) return; a.open = false; if (a.act !== "set" || a.hit === true || c.gone || full(a, texts(c.kind, c.data || {}))) SENT.set(key, (SENT.get(key) || []).concat(a)); });
       take(r.conflicts.map(function (c) { var key = K(c.kind, c.id), s = S.get(key) || GONE.get(key) || {}; return { kind: c.kind, id: c.id, job: c.job !== undefined ? c.job : s.job !== undefined ? s.job : (W.get(key) || {}).job || "", ord: typeof c.ord === "number" ? c.ord : s.ord !== undefined ? s.ord : O.get(key), ver: c.ver, data: c.data, gone: c.gone }; }));
       if (!busy()) redraw(); else later = true;
       if (++tries < 8) { if (diff().length) send(); } else { stuck = "Not saved: someone is changing the same record. The app keeps trying."; again2(4000); } drain(); return pull();
@@ -734,7 +839,7 @@ var LIVE = (function () {
       var a = h.a, s = S.get(h.key), cur = find(a.kind, a.id), again = refusals[h.sig] = (refusals[h.sig] || 0) + 1; kinds[a.kind] = 1;
       if (a.act === "new" || a.act === "undel") { if (cur) takeOut(a.kind, a.id); return; }
       if (!s) return; var d = un1(s.s); if (s.h !== undefined) d._h = copy(s.h);
-      if (!cur) { putIn(a.kind, a.id, s.job, dress(a.kind, d)); O.set(h.key, s.ord); return; }
+      if (!cur) { /* deleted by the person after this edit was sent: that later deletion stays, and goes out next */ if (a.act === "set") return; putIn(a.kind, a.id, s.job, dress(a.kind, d)); O.set(h.key, s.ord); return; }
       if (a.act === "del") return;
       var cs = texts(a.kind, cur);
       /* refused twice as it stands: then the whole record goes back to what the database holds */
@@ -744,7 +849,7 @@ var LIVE = (function () {
     });
     sort(kinds); tidy(); clearTimeout(soonT); scan(true); stuck = ""; tries = 0;
     if (held0) toast("This needs a yes from a person first. It is on the waiting list.", true);
-    else if (hits.length) tell("bad", "Not saved" + (names.length ? ": " + names.slice(0, 2).join(", ") : "") + ".", (why || "The database refused this change.") + (diff().length ? " That change is taken back. The rest of your work stays." : " It is back to how it was."));
+    else if (hits.length) tell("bad", "Not saved" + (names.length ? ": " + names.slice(0, 2).join(", ") + (names.length > 2 ? " and " + (names.length - 2) + " more" : "") : "") + ".", (why || "The database refused this change.") + (diff().length ? " That change is taken back. The rest of your work stays." : " It is back to how it was."));
     if (!busy()) redraw(); else later = true;
     paint(); drain(); if (diff().length) send(); pullSoon(0);
   }
@@ -764,6 +869,7 @@ var LIVE = (function () {
       if (!e.chg || before.some(function (x) { return x.e === e; })) return;
       st.chg.forEach(function (c0, key) {
         var c = e.chg.get(key); if (!c) return; if (c0.made || c0.gone) { e.chg.delete(key); return; }
+        if (c.gone && e !== st.e) Object.keys(c0.keys).forEach(function (k) { put(c.was, k, clean1(c0, k, c.was[k])); });
         Object.keys(c0.keys).forEach(function (k) { if (!own(c.keys, k)) return; if (e === st.e && sameText(c.n[k], c0.n[k])) { delete c.keys[k]; delete c.o[k]; delete c.n[k]; return; } if (e !== st.e) put(c.o, k, clean1(c0, k, c.o[k])); put(c.n, k, clean1(c0, k, c.n[k])); });
         if (e === st.e && c.no === c0.no) { delete c.no; delete c.oo; } if (!Object.keys(c.keys).length && c.no === undefined && !c.made && !c.gone) e.chg.delete(key);
       });
@@ -785,7 +891,7 @@ var LIVE = (function () {
     if (Array.isArray(v)) return v.length + (v.length === 1 ? " entry" : " entries"); return v.t || v.name || v.n || v.no ? "\u201c" + (v.t || v.name || v.n || v.no) + "\u201d" : "another value";
   }
   /* both people changed the same thing: theirs stays, and 1 press puts yours back */
-  function say(lost) {
+  function say(lost, part) {
     var seen = {}, rows = lost.filter(function (x) { if (x.quiet) return false; if (x.delMine || x.whole) return true; var k = x.key + "|" + fieldOf(x.path) + "|" + show(x.mine); if (seen[k]) return false; seen[k] = 1; return true; });
     lost.forEach(function (x) { if (x.delMine && !x.seen) { var r = find(x.kind, x.id); x.seen = r ? texts(x.kind, r) : {}; } });
     var line1 = function (x) {
@@ -795,7 +901,7 @@ var LIVE = (function () {
       if (x.path[x.path.length - 1] === "~order") return "<b>" + esc(cap(x.label || "")) + "</b>, " + esc(fieldOf(x.path)) + ": you both changed it. Theirs is kept.";
       return "<b>" + esc(cap(x.label || "")) + "</b>, " + esc(fieldOf(x.path)) + "<span class=\"lvn-v\"><i>Yours</i>" + esc(show(x.mine)) + "</span><span class=\"lvn-v\"><i>Now</i>" + esc(show(x.theirs)) + "</span>";
     };
-    return tell("mix", lost.some(function (x) { return x.moved; }) ? "It was changed once more in the meantime. Nothing was put back yet." : "Someone else changed the same thing first. Theirs is kept.", '<ul class="lvn-l">' + rows.slice(0, 5).map(function (x) { return "<li>" + line1(x) + "</li>"; }).join("") + (rows.length > 5 ? "<li>and " + (rows.length - 5) + " more</li>" : "") + "</ul>", "Put mine back", function () { mineBack(lost); }, true);
+    return tell("mix", lost.some(function (x) { return x.moved; }) ? "It was changed once more in the meantime. " + (part ? "The rest of yours is back, this is not." : "Nothing was put back yet.") : "Someone else changed the same thing first. Theirs is kept.", '<ul class="lvn-l">' + rows.slice(0, 5).map(function (x) { return "<li>" + line1(x) + "</li>"; }).join("") + (rows.length > 5 ? "<li>and " + (rows.length - 5) + " more</li>" : "") + "</ul>", "Put mine back", function () { mineBack(lost); }, { raw: true, mine: true, of: rows.map(function (x) { return x.key + "|" + (x.path || []).join("/"); }).join() });
   }
   /* 1 part of a record by its path: "#x" is the entry with that number, "@3" an entry without one */
   function stepIn(o, s) { return o === undefined || o === null ? undefined : typeof s === "string" && s.charAt(0) === "#" ? (Array.isArray(o) ? o.filter(function (z) { return z.id === s.slice(1); })[0] : undefined) : typeof s === "string" && s.charAt(0) === "@" ? (Array.isArray(o) ? o[+s.slice(1)] : undefined) : o[s]; }
@@ -828,24 +934,28 @@ var LIVE = (function () {
       });
       sort(kinds); tidy(); redraw(); soon();
     }
-    if (moved.length) say(moved);
-    if (gone.length) tell("mix", "Not everything could be put back.", gone.map(function (x) { return cap(x.label || nameOf(x.kind)) + ", " + fieldOf(x.path) + ": it is no longer there. Yours was " + show(x.mine) + "."; }).join(" "));
+    if (moved.length) say(moved, go.length > 0);
+    if (gone.length) tell("mix", "Not everything could be put back.", gone.map(function (x) { return cap(x.label || nameOf(x.kind)) + ", " + fieldOf(x.path) + ": it is no longer there. Yours was " + show(x.mine) + "."; }).join(" "), "", null, { mine: true });
     if (go.length && !moved.length && !gone.length) toast("Yours is back."); else if (go.length) toast("The rest of yours is back.");
   }
   /* Messages that stay until they are read. They stand in line: a new one never pushes away one that was not read, with the button on it. html is built here, never from a record without esc() */
   var notice = null, says = [];
   function host() { return dlg.open ? dlg : document.body; }
-  function tell(kind, title, html, btn, fn, raw) {
-    var old = says.filter(function (n) { return n.title === title && n.html === html && n.btn === btn; })[0]; if (old) { old.fn = fn; return old; }
-    var n = { kind: kind, title: title, html: html, btn: btn, fn: fn, raw: raw }; says.push(n); sayNext(); return n;
+  /* of: what the message is about. 2 records can carry the same name, and then each has its own message. mine: words or a choice of the person that are only in this message.
+     opens: its button puts something else on the screen, so a form that is being filled in comes first */
+  function tell(kind, title, html, btn, fn, more) {
+    more = more || {}; var old = says.filter(function (n) { return n.title === title && n.html === html && n.btn === btn && n.of === more.of; })[0]; if (old) { old.fn = fn; return old; }
+    var n = Object.assign({ kind: kind, title: title, html: html, btn: btn, fn: fn }, more, { of: more.of }); says.push(n); sayNext(); return n;
   }
+  /* is the way free to open something? With text typed in a form or a card it is not: the card asks what to do with it, and the message waits */
+  function free1() { if (!formOpen()) return true; if (cardDirty().length) cardGuard(); if (notice) { var m = notice.querySelector(".lvn-n"); m.textContent = "Save or close what you have open first. This message waits."; m.hidden = false; } return false; }
   function unsay(n) { var i = says.indexOf(n); if (i < 0) return; says.splice(i, 1); sayNext(); }
   function sayNext() {
     var n = says[0], more = says.length - 1, w = more > 0 ? more + (more === 1 ? " more message" : " more messages") + " after this one" : "";
     if (notice && notice.of === n) { var m = notice.querySelector(".lvn-n"); m.textContent = w; m.hidden = !w; return; }
     if (notice) notice.remove(); notice = null; if (!n) return; notice = document.createElement("div"); notice.of = n; notice.className = "lvn lvn-" + n.kind; notice.setAttribute("role", "alert");
     notice.innerHTML = "<i class=" + (n.kind === "ok" ? "i-check" : "i-warn") + '></i><div class="lvn-b"><b>' + esc(n.title) + "</b>" + (n.html ? (n.raw ? n.html : "<span>" + esc(n.html) + "</span>") : "") + '<span class="lvn-n small"' + (w ? "" : " hidden") + ">" + w + '</span></div><div class="lvn-a">' + (n.btn ? '<button class="btn btn-sm" type="button" data-lngo="1">' + esc(n.btn) + "</button>" : "") + '<button class="x" type="button" data-lnx="1" aria-label="Close this message"><i class=i-x></i></button></div>';
-    notice.addEventListener("click", function (e) { e.stopPropagation(); var g = e.target.closest("[data-lngo]"), x = e.target.closest("[data-lnx]"); if (!g && !x) return; unsay(n); if (g && n.fn) n.fn(); });
+    notice.addEventListener("click", function (e) { e.stopPropagation(); var g = e.target.closest("[data-lngo]"), x = e.target.closest("[data-lnx]"); if (!g && !x) return; if (g && n.opens && !free1()) return; unsay(n); if (g && n.fn) n.fn(); });
     host().appendChild(notice);
   }
   /* ---------- Saved, Saving, Not saved ---------- */
@@ -922,15 +1032,19 @@ var LIVE = (function () {
     }).then(function () { if (live()) done(); }).catch(function (e) {
       if (!live()) return; u.x = null;
       /* A file is there already under this number. When it is this very file, an earlier try got there and only its answer was lost. Otherwise this one goes up under a new number */
-      if ((e.status === 409 || /duplicate|already exists/i.test(e.message || "")) && (u.again = (u.again || 0) + 1) < 4) { sameFile(u).then(function (yes) { if (!live()) return; if (yes) { done(); return; } var was = u.path; place(u); inDrafts(was, u.path); up(u); }); return; }
+      if ((e.status === 409 || /duplicate|already exists/i.test(e.message || "")) && (u.again = (u.again || 0) + 1) < 4) {
+        sameFile(u).then(function (yes) { if (!live()) return; if (yes) { done(); return; } var was = u.path; place(u); inDrafts(was, u.path); up(u); },
+          /* it could not be looked at just now: the file keeps its number, and Try again looks once more. A new number here would store it twice */
+          function (e2) { if (!live()) return; u.again--; u.state = "bad"; u.why = offline(e2) ? "No internet." : "The file store did not answer."; tray(); go1(); }); return; }
       u.state = "bad"; u.why = e.net || !navigator.onLine ? "No internet." : e.status === 413 ? BIG : e.status === 403 || /security|policy/i.test(e.message) ? "You are not allowed to add this kind of file." : "The file store did not take it."; tray(); go1();
     });
   }
+  /* true or false only when the store said so; anything else is an error */
   function sameFile(u) {
     return sb.storage.from(BUCKET).download(u.path).then(function (r) {
-      if (r.error || !r.data || r.data.size !== u.file.size) return false;
+      if (r.error) { if (r.error.status === 404 || String(r.error.statusCode) === "404" || /not.?found/i.test(r.error.message || "")) return false; throw r.error; } if (!r.data) throw new Error("no answer"); if (r.data.size !== u.file.size) return false;
       return Promise.all([r.data.arrayBuffer(), u.file.arrayBuffer()]).then(function (b) { var x = new Uint8Array(b[0]), y = new Uint8Array(b[1]); for (var i = 0; i < x.length; i++) if (x[i] !== y[i]) return false; return true; });
-    }).catch(function () { return false; });
+    });
   }
   var BIG = "It is larger than 50 MB. Add a link to it instead.";
   /* a form that is drawn again keeps the place of its file in its own copy: put another there, or "" for none */
@@ -1094,7 +1208,7 @@ var LIVE = (function () {
   }
   /* Am I still allowed in, and did what I may see change. If it did, nothing of the old page stays on the screen, whatever is open or being typed */
   function checkMe() {
-    var my = epoch; return rpc("me").then(function (m) { if (my !== epoch || !started) return; m = Array.isArray(m) ? m[0] : m; if (m && who && m.person === who.person && m.role === who.role && !!m.money === !!who.money) { meOk = true; fresh(); return; } return cover(); })
+    var my = epoch; return rpc("me").then(function (m) { if (my !== epoch || !started) return; m = Array.isArray(m) ? m[0] : m; if (m && who && m.person === who.person && m.role === who.role && !!m.money === !!who.money) { meOk = true; fresh(); return; } return cover(!!who.money && !(m && m.money)); })
       .catch(function (e) { if (my !== epoch || offline(e)) return; if (!/not_allowed/.test(e.message || "") && !denied(e)) return; return sb.auth.getSession().then(function (r) { var on = !!(r.data && r.data.session); return leave(on ? "" : "You were signed out. Sign in again.", false, false, on); }); });
   }
   /* The page is covered and loads again. What was not saved goes on the device first, only the parts this person changed, and so does what they were typing */
@@ -1104,9 +1218,10 @@ var LIVE = (function () {
     var h = dlg.querySelector("h3,h2,.dlg-h") || dlg, of = h.textContent.slice(0, 80), l = (i.labels && i.labels[0] && i.labels[0].textContent) || i.getAttribute("aria-label") || i.placeholder || ""; if (typed0.of !== of) typed0 = { of: of, m: new Map() }; typed0.m.set(i.id || l || i, { l: l.replace(/\s+/g, " ").trim(), v: i.value });
   }, true);
   function typing1() { return dlg.open && formOpen() && !cardDirty().length ? Array.from(typed0.m.values()).filter(function (x) { return String(x.v).trim(); }) : []; }
-  function cover() {
+  /* shut: client prices are closed to this person from now on, so what is shown to copy goes without its numbers */
+  function cover(shut) {
     if (!started) return; scan(); aside = typing1(); var kept = keep(true), left = aside.map(function (x) { return (x.l ? x.l + ": " : "") + x.v; }).concat(cardDirty().map(function (k) { return state.cv.txt[k]; })), again = function () { location.reload(); };
-    if (state.noteD && state.noteD.t) left.push(state.noteD.t); stop(); aside = []; gWait("What you may see was changed. One moment");
+    if (state.noteD && state.noteD.t) left.push(state.noteD.t); if (shut) left = left.map(function (x) { return x.replace(/\d(?:[\d.,]*\d)?/g, "(hidden)"); }); stop(); aside = []; gWait("What you may see was changed. One moment");
     return kept.then(function (ok) {
       if (ok || !left.length) return again();
       gate('<h1>What you may see was changed</h1><p class="gate-say">This device could not keep what you were typing. Copy it, then go on.</p><p class="gate-say">' + esc(left.join(" / ")) + '</p><button class="btn btn-primary gate-go" type="button" id="gOn"><span>Go on</span></button>'); el("gOn").addEventListener("click", again);
@@ -1197,7 +1312,7 @@ var LIVE = (function () {
     /* the record as the database has it, and which version. Never the working copy */
     kept: function (kind, id) { var s = S.get(K(kind, id)); return s ? { ver: s.ver, job: s.job, ord: s.ord, data: un1(s.s) } : null; }, waits: function () { return waiting.length > 0 || anew; },
     /* asks the database for what is new. True when it answered and all of it is taken in */
-    sync: function () { return queue(function () { var my = epoch; return pull().then(function (ok) { return my === epoch && ok === true && !waiting.length && !anew; }); }); }, known: known, unsaved: unsaved, signOut: signOut, openFile: openFile, fileName: fileName, rekind: rekind, moneyKind: moneyKind, rpc: rpc,
+    sync: function () { return queue(function () { var my = epoch; return pull().then(function (ok) { return my === epoch && ok === true && !waiting.length && !anew; }); }); }, known: known, unsaved: unsaved, leftOver: leftOver, signOut: signOut, openFile: openFile, fileName: fileName, rekind: rekind, moneyKind: moneyKind, rpc: rpc,
     /* for the tests */
     _: { files: function () { return uploads.map(function (u) { return { path: u.path, state: u.state }; }); }, ref: REF, state: function () { return { cursor: cursor, sending: sending, open: started ? diff() : [], asking: started && asking(), says: says.map(function (n) { return n.title + " " + n.html; }), stuck: stuck, lastErr: lastErr, waiting: waiting.length, older: older, busy: started && busy(), started: started }; }, merge: merge, S: S, W: W, O: O, kept: function () { scan(); return keep(); }, pull: function () { return queue(pull); }, places: places, me: function () { return who; } } };
 })();
