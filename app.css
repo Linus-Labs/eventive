@@ -3860,3 +3860,5 @@ body{padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-ri
   .k-meter>*,.meter>*,.c7-ibar>*,.a-seg>*{forced-color-adjust:none;outline:1px solid CanvasText;outline-offset:-1px}
   .lane.over{outline:3px solid Highlight}.tcard.w4-above::before,.tcard.w4-below::before{forced-color-adjust:none;background:Highlight}
 }
+/* a tablet or half a laptop screen: the total row under the items made the job page scroll sideways */
+@media (min-width:561px) and (max-width:820px){.v9b-t .c8-tot{grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:6px 8px!important;padding:10px 12px!important}.v9b-t .c8-tot .c-name{grid-column:1/-1;padding:0!important}.v9b-t .c8-tot .c-qty,.v9b-t .c8-tot .c-st{display:none}.v9b-t .c8-tot .c-margin .plabel{display:block}}
