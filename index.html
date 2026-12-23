@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; manifest-src 'self'; connect-src https://lrixbkfrbsjdiknahssa.supabase.co wss://lrixbkfrbsjdiknahssa.supabase.co; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<meta name="format-detection" content="telephone=no">
+<meta name="app-version" content="e49ec9f56e98">
+<title>Eventive app</title>
+<script src="first.js?v=268470eb94d1"></script>
+<link rel="icon" href="icons/icon.svg?v=4a066f57223a" type="image/svg+xml">
+<link rel="icon" href="icons/icon-192.png?v=979bdbf95bb9" type="image/png" sizes="192x192">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png?v=ff3859b9511f">
+<link rel="manifest" href="app.webmanifest?v=5bdfeeccdf53">
+<meta name="apple-mobile-web-app-title" content="Eventive">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#f2f4f7">
+<link rel="stylesheet" href="app.css?v=98e89b0a57fd">
+<link rel="stylesheet" href="waiting.css?v=6672846d2d2d">
+</head>
+<body>
+<div class="gate" id="gate"><div class="gate-card"><div class="gate-brand"><span class="brand-mark">E</span><b>Eventive</b></div><div id="gateBody"><div class="gate-wait" role="status"><span class="gate-bar" aria-hidden="true"></span><p>Opening the app</p></div></div></div></div>
+<div class="app" id="app" hidden>
+  <aside class="sidebar" aria-label="Screens"><nav class="side-in">
+      <div class="brand-mark rail-mark"></div>
+      <button class="nav-btn" data-go="jobs" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg><span class="nav-l">All jobs</span><span class="nav-count" id="cJobs"></span><span class="nav-count" id="cPaper"></span></button>
+      <button class="nav-btn" data-go="board" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="16" rx="1.5"/><rect x="14" y="4" width="6" height="10" rx="1.5"/></svg><span class="nav-l">Ops board</span></button>
+      <button class="nav-btn" data-go="mine" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-5"/></svg><span class="nav-l">My tasks</span><span class="nav-count" id="cMine"></span></button>
+      <button class="nav-btn" data-go="suppliers" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="9" r="3.2"/><path d="M3.5 19c.6-3 2.8-4.6 5.5-4.6s4.9 1.6 5.5 4.6M16 6.5a3 3 0 010 5.5M17.5 14.8c1.7.6 2.7 2 3 4.2"/></svg><span class="nav-l">Suppliers</span><span class="nav-count" id="cSup"></span></button>
+  </nav></aside>
+
+  <main class="main">
+    <div class="topbar"><div class="brand-mark bar-mark"></div><div id="crumbs"></div><div class="spacer"></div><div class="w1-g fi" id="gWrap"><i class=i-search></i><button class="btn btn-sm w1-gb" type="button" id="gBtn" aria-label="Search"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg></button><input class="inp" id="gSearch" type="search" placeholder="Search everything" aria-label="Search the whole app" autocomplete="off"><div class="w1-gr" id="gResults" hidden></div></div><button class="btn btn-sm undo-top" type="button" id="undoTop" disabled><i class=i-undo></i><span class="undo-w">Undo</span></button><span class="save-mark" id="saveMark" role="status" hidden></span><div class="me"><button class="face me-btn" type="button" id="meBtn" aria-haspopup="true" aria-expanded="false"></button><div class="me-menu" id="meMenu" hidden></div></div></div>
+    <div class="content">
+
+      <section class="view" id="v-jobs">
+        <div class="ph"><div class="ph-l"><div class="w2-jbar" id="jobFilter"></div></div><div class="ph-r"><button class="btn" type="button" data-act="closedjobs" id="closedBtn">Closed jobs</button><button class="btn btn-primary" type="button" data-act="addjob"><i class=i-plus></i>Add a job</button></div></div>
+        <div class="a-meta"><span id="jobShow"></span><span id="jobsRule"></span></div>
+        <div class="c10-cards" id="jobRows"></div>
+      </section>
+
+      <section class="view" id="v-job">
+        <div id="jobAlarm"></div>
+        <div class="card w2-jh" id="jobHead"></div>
+        <div class="grid-4" id="kpis"></div>
+        <div class="card" id="warnCard"><div class="qhead"><div class="w-head"><span class="card-title">Needs attention</span> <span class="cnt" id="warnCount"></span><span id="warnShowing"></span></div><div class="row-actions" style="margin-top:0"><button class="btn btn-sm btn-ghost" type="button" data-act="rules">How these are picked</button><button class="btn btn-sm btn-ghost" type="button" data-act="seenlist" id="seenBtn">Seen and resolved</button><button class="btn btn-sm" type="button" data-act="addwarn"><i class=i-plus></i>Add a warning</button></div></div><div class="wkinds" id="warnKinds" role="group" aria-label="Show one kind"></div><div class="warns" id="jobWarns"></div></div>
+        <div class="card" id="stepsCard"><div class="qhead"><div class="card-title">Stage and checks</div><div class="row-actions" style="margin-top:0"><button class="btn btn-sm btn-ghost" type="button" data-act="joblog" id="jobLogBtn">Change log</button><button class="btn btn-sm" type="button" data-act="editdates">Edit dates</button></div></div><div class="c8-b"><div class="c8-l" id="stageBox"></div><div class="c8-r" id="checkRow"></div></div></div>
+        <div class="tabs" id="jobTabs">
+          <button class="tab is-active" data-t="quotes" type="button">Quotes and margin</button>
+          <button class="tab" data-t="tasks" type="button">Tasks</button>
+          <button class="tab" data-t="files" type="button">Files and notes</button>
+        </div>
+        <div id="t-quotes"></div>
+        <div id="t-tasks" hidden></div>
+        <div id="t-files" hidden></div>
+      </section>
+
+      <section class="view" id="v-board">
+        <div class="ph"><div class="ph-l" id="boardFilter"></div><div class="ph-r"><span class="sr" id="boardCount"></span><button class="btn" type="button" data-act="archived" id="archBtn"><i class=i-archive></i>Archived</button></div></div>
+        <div class="board" id="boardAll"></div>
+      </section>
+
+      <section class="view" id="v-mine">
+        <div class="ph"><div class="ph-l"><span class="sr" id="mineTitle">My tasks</span><span class="w4-who" id="mineWhoBox"></span></div><div class="ph-r"><button class="btn btn-primary" type="button" data-addcard="@do"><i class=i-plus></i>Add a card</button></div></div>
+        <div id="mineRows"></div>
+      </section>
+
+      <section class="view" id="v-suppliers">
+        <div class="ph"><div class="ph-l"><label class="fi"><i class=i-search></i><input class="inp" id="supSearch" placeholder="Search a supplier, contact, item or number" aria-label="Search suppliers and quotes"></label><div id="supBar"></div></div><div class="ph-r"><button class="btn" type="button" data-newquote="sup|"><i class=i-plus></i>Add a quote</button><button class="btn btn-primary" type="button" data-act="addsup"><i class=i-plus></i>Add a supplier</button></div></div>
+        <div id="supRows"></div>
+      </section>
+
+    </div>
+  </main>
+</div>
+
+<dialog id="dlg" tabindex="-1" aria-label="Details"><div id="dlgBody"></div></dialog>
+<div class="toast" id="toast" role="status"><span id="toastText"></span><button type="button" id="undoBtn">Undo</button><button type="button" id="draftBtn" hidden>Restore what I typed</button></div>
+<noscript><p class="gate-ns">This app needs JavaScript. Turn it on for this page and load it again.</p></noscript>
+<script src="config.js?v=540859e3e4df"></script>
+<script src="standard.js?v=42bf697cd4c5"></script>
+<script src="vendor/supabase.js?v=5536c34f42e9"></script>
+<script src="app.js?v=fe35b7f74ba5"></script>
+<script src="live.js?v=302e36e36b22"></script>
+<script src="waiting.js?v=14837d1f0a3a"></script>
+<script src="newer.js?v=95df5c2a0972"></script>
+</body>
+</html>

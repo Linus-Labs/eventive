@@ -1,0 +1,69 @@
+/* The approval box: the count in the top bar, the row in the menu, and the pop-up. Colours and sizes are the app's own. */
+.wt-btn{flex:none;display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 9px 0 8px;border:0;border-radius:14px;background:var(--accent-wash);color:var(--accent-text);font:inherit;font-size:13px;line-height:1;cursor:pointer}
+.wt-btn:hover{background:var(--accent-wash-2)}
+.wt-btn b{font-weight:600;font-variant-numeric:tabular-nums}
+.wt-btn i{width:16px;height:16px}
+.me-menu .wt-n1{margin-left:auto;background:var(--accent-wash);color:var(--accent-text)}
+.dlg-title .wt-n1{margin-left:8px;vertical-align:3px;background:var(--accent-wash);color:var(--accent-text)}
+dialog:has(.wt){width:min(720px,94vw)}
+.wt{display:flex;flex-direction:column;gap:12px}
+.wt-box{border-radius:10px;background:var(--raised);box-shadow:var(--shadow),0 0 0 1px var(--border);overflow:hidden}
+.wt-top{display:flex;gap:10px;align-items:flex-start;padding:14px 16px 12px}
+.wt-top .face{flex:none;margin-top:1px}
+.wt-top h3{margin:0;font-size:15px;font-weight:600;line-height:20px;letter-spacing:-.005em}
+.wt-top p{margin:2px 0 0}
+.wt-rec{padding:12px 16px 14px;border-top:1px solid var(--border)}
+.wt-sub{font-size:12px;font-weight:600;color:var(--muted-foreground);margin-bottom:4px}
+.wt-name{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:14px;font-weight:600;line-height:20px;overflow-wrap:anywhere}
+.wt-name .w4-job,.wt-name>.small{flex:none;font-weight:500}
+.wt-name .w4-job{font-weight:600;max-width:45%}
+.wt-open{padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;overflow-wrap:anywhere}
+.wt-open i{display:inline-block;width:14px;height:14px;margin-left:4px;vertical-align:-2px;color:var(--faint)}
+.wt-open:hover{color:var(--link)}.wt-open:hover i{color:inherit}
+.wt-del,.wt-same{margin:6px 0 0;font-size:13px;line-height:18px;color:var(--soft-foreground)}
+.wt-t{table-layout:fixed;margin-top:8px;font-size:14px}
+.wt-t thead th{padding:4px 12px 6px 0;border-bottom:1px solid var(--border);font-size:12px}
+.wt-t tbody th,.wt-t td{padding:9px 12px 9px 0;border-bottom:1px solid var(--border);line-height:20px;vertical-align:top;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.wt-t tbody th{width:32%;font-size:13px;font-weight:500;color:var(--muted-foreground)}
+.wt-t.wt-3 tbody th{width:24%}
+.wt-t tbody tr:last-child>*{border-bottom:0;padding-bottom:2px}
+.wt-t thead th:first-child{width:32%}.wt-t.wt-3 thead th:first-child{width:24%}
+.wt-o{color:var(--soft-foreground)}
+.wt-n{font-weight:600;color:var(--foreground)}
+.wt-new .wt-n{font-weight:500}
+.wt-diff{color:var(--warn-text);font-weight:600}
+.wt-none{font-weight:400;color:var(--muted-foreground)}
+.wt-out{color:var(--critical-text)}
+.wt-long{max-height:160px;overflow:auto;padding-right:6px}
+.wt-n mark{padding:0 1px}
+.wt-moved{display:flex;gap:10px;margin-top:10px;padding:10px 12px;border-radius:8px;background:var(--warn-wash);color:var(--warn-text);font-size:13px;line-height:18px}
+.wt-moved i{width:18px;height:18px;flex:none}
+.wt-moved b{display:block;font-size:14px;line-height:18px;margin-bottom:2px}
+.wt-moved span{color:var(--foreground)}
+.wt-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:10px 16px;background:var(--sunken);border-top:1px solid var(--border)}
+.wt-foot .btn:not(.btn-primary,.btn-danger){background:var(--raised);box-shadow:inset 0 0 0 1px var(--input)}
+.wt-foot .small{margin-right:auto}
+.wt-foot .wt-err:empty{display:none}
+.wt-said{display:flex;gap:8px;align-items:center;padding:10px 12px;border-radius:8px;background:var(--good-wash);color:var(--good-text);font-size:14px;font-weight:500;line-height:20px}
+.wt-said.bad{background:var(--critical-wash);color:var(--critical-text)}
+.wt-said i{width:18px;height:18px;flex:none}
+@media (max-width:820px){
+  .wt-btn{height:32px;border-radius:16px}
+  dialog:has(.wt){width:calc(100vw - 16px);max-width:none;max-height:calc(100dvh - 24px)}
+  .wt-foot .btn{height:40px}
+}
+@media (max-width:560px){
+  .wt-foot{flex-wrap:wrap}.wt-foot .small{flex:1 1 100%}.wt-foot .btn{flex:1 1 0;justify-content:center}
+  .wt-name{align-items:flex-start}
+  /* each part of the record is a small block: its name, then the old and the new value under each other */
+  .wt-t,.wt-t tbody,.wt-t tr,.wt-t tbody th,.wt-t td{display:block;width:auto!important}
+  .wt-t thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+  .wt-t tbody tr{padding:10px 0;border-bottom:1px solid var(--border)}
+  .wt-t tbody tr:last-child{border-bottom:0;padding-bottom:0}
+  .wt-t tbody th{padding:0 0 4px;border:0;font-weight:600;color:var(--foreground)}
+  .wt-t td{display:grid;grid-template-columns:112px minmax(0,1fr);gap:8px;padding:2px 0;border:0}
+  .wt-t td::before{content:attr(data-l);font-size:12px;font-weight:400;color:var(--muted-foreground)}
+  .wt-new td{display:block}.wt-new td::before{content:none}
+}
+/* no decision can be saved without internet, and a phone has no room for both */
+@media (max-width:480px){.topbar:has(.save-mark:is([data-st="off"],[data-st="gone"])) .wt-btn{display:none}}
