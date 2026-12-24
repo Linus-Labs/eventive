@@ -366,6 +366,13 @@ dialog.wide{width:min(900px,94vw)}
 .more .crumb{font-size:13px}
 .more .form{margin-top:8px}
 .more .form[hidden]{display:none}
+.v9b-g[hidden]{display:none}
+/* the lines a percentage counts on */
+.k-of{display:flex;flex-direction:column;max-height:264px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:4px 0}
+.k-of .tick{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;padding:6px 12px}
+.k-of>.small{padding:6px 12px}
+.k-row.k-ot{flex-wrap:wrap;gap:8px 24px;margin-top:12px}
+@media (max-width:560px){.v9b-g .more .g{grid-template-columns:minmax(0,1fr)!important}.v9b-g .more .g>.w4{grid-column:auto}}
 .foot-left{display:flex;gap:8px;margin-right:auto;flex-wrap:wrap}
 .tcard-items{display:flex;flex-direction:column;gap:2px}
 .ilink{font-size:12px;color:var(--link);cursor:pointer}
@@ -3948,3 +3955,22 @@ body{padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-ri
   .w4-card .r-step.na{grid-template-columns:18px minmax(0,1fr) auto 32px}
   .w4-card .r-step.na>.face{display:none}
 }
+
+/* the fixed copies of papers, and the button that gives a number */
+.cy-m{margin-top:12px}.cy-m+.row-actions{margin-top:16px}
+.cy-t{width:100%}
+.cy-t td:nth-child(2){display:none}.cy-t th:nth-child(2){display:none}
+.cy-o{color:var(--muted-foreground)}
+.cy-fs{display:flex;flex-wrap:wrap;gap:8px 32px;margin-top:16px}
+.cy-f{display:flex;gap:8px;font-size:14px}.cy-f>span{color:var(--muted-foreground)}.cy-f>b{font-variant-numeric:tabular-nums;font-weight:500}
+.cy-fs+.row-actions{margin-top:16px}
+.nx{justify-self:start;align-self:flex-start;margin-top:4px}
+/* a new guest number: 1 quiet line above the items, only while a line counts another number */
+.gn-bar{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;padding:8px 0 10px}
+/* on a phone the tag under the name says it already, and the words stood over a long name */
+@media (max-width:560px){.v9b-t .qline.x-wait:not(.open) .c-st>.badge{display:none}}
+/* our own fee: its yes is a button on a phone, where the tag has no room. On a wide screen the tag stays as it was */
+.v9b-t .own-yes{display:none}
+@media (max-width:560px){.v9b-t .own-yes{display:flex}.v9b-t .c-st>.badge:has(+.own-yes){display:none}}
+/* on a phone a closed line still says that its price is not in the total */
+@media (max-width:560px){.v9b-t .qline:not(.open) .qsum.c2-b .badge.k-apart{display:inline-flex}.v9b-t .qline:not(.open) .v9b-nm:has(.k-apart){row-gap:10px}}

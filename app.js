@@ -24,7 +24,7 @@ var BLOBS = {}; /* files uploaded in this browser session, so they can be opened
 var DONE = "", ARCH = "archived";
 function loadData(obj) {
   D = upgradeData(JSON.parse(JSON.stringify(obj)));
-  ["clientMoney", "warnings", "files", "notes", "suppliers", "clients"].forEach(function (k) { if (!D[k]) D[k] = {}; });
+  ["clientMoney", "warnings", "files", "notes", "copies", "suppliers", "clients"].forEach(function (k) { if (!D[k]) D[k] = {}; });
   ["quotes", "pastJobs", "supInv"].forEach(function (k) { if (!D[k]) D[k] = []; });
   Object.keys(D.jobs).forEach(function (k) { var j = D.jobs[k]; ["stageLog", "log", "terms"].forEach(function (f) { if (!Array.isArray(j[f])) j[f] = []; }); if (!j.seen) j.seen = {}; });
   DONE = LR("done"); w4Fill();
@@ -130,6 +130,23 @@ function clSum(q) {
 function qFull(l, q) { if (q.id === l.pick && l.ov !== null && l.ov !== undefined) return l.ov; var c = qCost(l, q); return c === null ? null : r2(c + extraCost(l)); }
 /* mark-up is a percent on our cost; the price rounds up to the step set in the data (0.01 = to the cent) */
 function withMarkup(c, pctv) { var x = c * (1 + pctv / 100), st = (D.settings && D.settings.priceRoundTo) || 0.01; return r2(Math.ceil((x - 0.00005) / st - 1e-9) * st); }
+/* the mark-up a new item starts with. Every rate is read from Settings; a rate nobody saved there is not used. A typed price or mark-up always wins, and an item that is there keeps its own */
+function houseRate(k) { var x = D.settings[k]; return typeof x === "number" ? x : null; }
+function houseMark(job, own, mk) {
+  if (own) return 0; if (mk === "hotel") return houseRate("markupHotel");
+  var a = houseRate("markup"), b = houseRate("markupChange"); return !mk && b !== null && b > a && hasQuo(job) ? b : a;
+}
+/* the rule a category brings: written on the category (mk), and until it is, by the name it came with. Nothing while no rate is typed for it */
+var CATMK0 = { "Hotel rooms": "hotel" };
+function catRule(cat) { var c = cat && D.options.categories.filter(function (x) { return x.n === cat; })[0], k = !c ? "" : typeof c.mk === "string" ? c.mk : CATMK0[c.n] || ""; return k === "hotel" && canMoney() && houseRate("markupHotel") === null ? "" : k; }
+var MKR = { "": "The usual rule", hotel: "Hotel line", no35: "Never the rate for a change" };
+function mkrText(k) { var h = houseRate("markupHotel"), c = houseRate("markupChange"); return !canMoney() ? MKR[k] : k === "hotel" && h !== null ? "Hotel line, cost + " + h + "%" : k === "no35" && c !== null ? "Never the " + c + "% after signing" : MKR[k]; }
+/* the margin of 1 line in percent, not rounded. null: it has none */
+function marginRaw(l) { var c = lineCost(l), p = linePrice(l), hp = p === null || p === undefined ? null : inHome(p, l.job); return c === null || !(hp > 0) ? null : (hp - c) / hp * 100; }
+/* as the screen shows it: 1 decimal, or 2 when 1 would lift it to the margin in Settings */
+function marginOf(l) { var x = marginRaw(l), w = houseRate("marginWarn"), m = x === null ? null : Math.round(x * 10) / 10; return m !== null && w !== null && m >= w && x < w - 1e-9 ? Math.floor(x * 100) / 100 : m; }
+/* under the margin set in Settings. A hotel line, our own staff, a minus line and a line that loses money (it has its own warning) are not in it */
+function isThin(l) { var w = houseRate("marginWarn"), m; if (w === null || l.st === "dropped" || noSup(l) || l.nc || l.mkRule === "hotel" || isCredit(l)) return false; m = marginRaw(l); return m !== null && m >= 0 && m < w - 1e-9; }
 function qPrice(l, q) { if (l.priceAuto && l.markup !== null && l.markup !== undefined && qFull(l, q) !== null) return withMarkup(qFull(l, q), l.markup); return q.p !== null && q.p !== undefined ? q.p : null; }
 function picked(l) { var q = l.costs.filter(function (x) { return x.id === l.pick && !x.deleted; })[0]; return q || null; }
 function extraCost(l) { return sum(l.extras || [], function (x) { return typeof x.amt === "number" ? x.amt : 0; }); }
@@ -229,7 +246,7 @@ function shares(l, q) {
 }
 /* how far the cost of 1 item has got, in the home currency: c the cost, inv what is invoiced, paid what is paid, rest what is not invoiced yet */
 function costState(l) {
-  var sh = shares(l), c = l.own || takesOff(l) ? 0 : lineCost(l), C = c || 0, iv = r2(sum(sh, function (s) { return s.amt; })), pd = r2(sum(sh, function (s) { return s.paid; }));
+  var sh = shares(l), c = noSup(l) || takesOff(l) ? 0 : lineCost(l), C = c || 0, iv = r2(sum(sh, function (s) { return s.amt; })), pd = r2(sum(sh, function (s) { return s.paid; }));
   return { c: c, inv: iv, paid: pd, rest: r2(Math.max(0, C - iv)), full: sh.length > 0 && c !== null && iv >= C - 0.005, paidFull: sh.length > 0 && c !== null && pd >= C - 0.005 && !sh.some(function (s) { return invOpen(s.v); }) };
 }
 /* the next step of an item; a cost that is only part invoiced goes back to the invoice step once the invoices in hand are paid */
@@ -249,7 +266,7 @@ function cameFrom(t) {
 var siDraft = null;
 /* the lines a supplier's invoice can cover: the items on this job where that supplier's price is in use, or an extra cost is theirs */
 function siCands(d) {
-  return jl(d.job).filter(function (l) { return l.st !== "dropped" && !l.own && !takesOff(l) && (curSup(l) === d.sup || (l.extras || []).some(function (x) { return x.sup === d.sup; })); });
+  return jl(d.job).filter(function (l) { return l.st !== "dropped" && !noSup(l) && !takesOff(l) && (curSup(l) === d.sup || (l.extras || []).some(function (x) { return x.sup === d.sup; })); });
 }
 /* what is still to be invoiced on an item by this supplier, before GST, in the invoice's currency */
 function siLeft(d, l) {
@@ -295,7 +312,7 @@ function renderSupInv(focus) {
   var I = function (k, label, val, o) { o = o || {}; label = label.replace(" *", ' <span class="f-req">*</span>'); return '<div class="field' + (o.cls ? " " + o.cls : "") + '"><label for="si_' + k + '">' + label + '</label><input class="inp" id="si_' + k + '" type="' + (o.type || "text") + '" value="' + esc(val === null || val === undefined ? "" : val) + '"' + (o.ph ? ' placeholder="' + esc(o.ph) + '"' : "") + (o.num ? ' inputmode="decimal"' : "") + ">" + (o.hint ? '<span class="hint">' + o.hint + "</span>" : "") + "</div>"; };
   var S = function (k, label, val, opts, dis) { label = label.replace(" *", ' <span class="f-req">*</span>'); return '<div class="field"><label for="si_' + k + '">' + label + '</label><select class="inp" id="si_' + k + '"' + (dis ? " disabled" : "") + ">" + optsHtml(opts, val) + "</select></div>"; };
   var sups = Object.keys(D.suppliers).filter(function (k) { return D.suppliers[k].state !== "off" || k === d.sup; }).sort(function (a, b) { return D.suppliers[a].name.localeCompare(D.suppliers[b].name); }).map(function (k) { return [k, D.suppliers[k].name]; });
-  var other = jl(d.job).filter(function (l) { return l.st !== "dropped" && !l.own && !takesOff(l) && !d.rows.some(function (r) { return r.item === l.id; }); });
+  var other = jl(d.job).filter(function (l) { return l.st !== "dropped" && !noSup(l) && !takesOff(l) && !d.rows.some(function (r) { return r.item === l.id; }); });
   var gr = typeof d.gstRate === "number" ? d.gstRate : D.settings.gstRate;
   var html = head((v ? "Supplier invoice " + esc(v.no) : "Add a supplier invoice") + itip("1 record for the whole invoice. It gets 1 Payment card in " + esc(LR("pay")) + ".")) + '<div class="form" data-siform="1"><div class="g ' + (fx ? "" : "w3-s5") + '" style="--c:3">' +
     S("sup", "Supplier *", d.sup, [["", "Pick the supplier who sent it"]].concat(sups), paid > 0) + I("no", "Invoice number *", d.no, { ph: "As printed" }) + I("date", "Invoice date *", d.date, { type: "date" }) + I("due", "Pay by", d.due, { type: "date" }) +
@@ -430,7 +447,7 @@ function costRow(l) {
 }
 function costTot(label, ls, cls) { var S = function (k) { return r2(sum(ls, function (l) { return costState(l)[k] || 0; })); }; return '<div class="w3-cr w3-ct' + (cls || "") + '"><span class="w3-cn"><b>' + label + '</b></span>' + [["Expected", "c"], ["Invoiced", "inv"], ["Paid", "paid"]].map(function (x) { var n = S(x[1]); return '<span class="num' + (n ? "" : " z") + '"><span class="plabel">' + x[0] + " </span>" + money(n) + "</span>"; }).join("") + "<span></span><span></span></div>"; }
 function costDetail() {
-  var t = totals(), all = jl().filter(function (l) { return !l.own && !takesOff(l) && !handsBack(l); }), yes = all.filter(isYes), cost = function (l) { return lineCost(l) !== null; };
+  var t = totals(), all = jl().filter(function (l) { return !noSup(l) && !takesOff(l) && !handsBack(l); }), yes = all.filter(isYes), cost = function (l) { return lineCost(l) !== null; };
   var main = yes.filter(cost), none = yes.filter(function (l) { return !cost(l) && !isCredit(l); }), wait = all.filter(function (l) { return l.st === "quoted" && cost(l); }), drop = all.filter(function (l) { return l.st === "dropped" && invs(l).length; }), iv = supInvs(state.job);
   return head("Our cost", "Confirmed items, before GST, in " + esc(HC()), 'data-wide="1" data-costpop="1"') +
     '<div class="w3-tb"><div class="w3-cr w3-ch small"><span>Item and supplier</span><span class="num">Expected</span><span class="num">Invoiced</span><span class="num">Paid</span><span>Progress</span><span></span></div>' +
@@ -456,7 +473,7 @@ function costBar(t) {
 }
 /* ---------- the margin, item by item ---------- */
 function marginDetail() {
-  var t = totals(), k = state.job, fx = isForeign(PC(k)), all = jl(k).filter(function (l) { return isYes(l) && !takesOff(l) && !handsBack(l); });
+  var t = totals(), k = state.job, fx = isForeign(PC(k)), all = jl(k).filter(function (l) { return isYes(l) && !l.direct && !takesOff(l) && !handsBack(l); });
   var inc = all.filter(function (l) { return l.own || isCredit(l) || (lineCost(l) !== null && (l.nc || typeof linePrice(l) === "number")); }), out = all.filter(function (l) { return inc.indexOf(l) < 0; });
   var R = function (name, sub, p, c, cls) { var m = r2(p - c); return '<div class="w3-mr' + (cls || "") + '"><span class="w3-cn"><b>' + name + "</b>" + (sub ? '<span class="small">' + sub + "</span>" : "") + '</span><span class="num"><span class="plabel">Price </span>' + money(p) + '</span><span class="num' + (Math.abs(c) < 0.005 ? " z" : "") + '"><span class="plabel">Cost </span>' + money(c) + '</span><span class="num"><span class="plabel">Margin </span><b class="' + (m < -0.005 ? "bad-text" : "") + '">' + money(m) + '</b></span><span class="num"><span class="plabel">% </span>' + (p > 0 ? pct(m, p) : "") + "</span></div>"; };
   return head("Margin", "Confirmed items, before GST, in " + esc(HC()) + (fx ? " &middot; " + esc(PC(k)) + " 1 = " + J(k).rate : ""), 'data-wide="1"') +
@@ -505,7 +522,7 @@ function moneyIn(k) {
 /* the 3 checks that tick themselves */
 function autoCheck(k, c) {
   var last = function (vs) { return vs.reduce(function (a, v) { return a.concat(v.rec.filter(function (r) { return !r.refund; }).map(function (r) { return r.date; })); }, []).concat(CM(k).invoices.filter(function (x) { return isCN(x) && isLive(x) && vs.some(function (v) { return v.id === x.of; }); }).map(function (x) { return x.date; })).sort().pop() || ""; };
-  if (c.role === "booked") { var b = itemsBookedCount(k), dn = b.all > 0 && b.done === b.all; return { done: dn, date: dn ? jl(k).filter(function (l) { return isYes(l) && !l.own && l.booked; }).map(function (l) { return l.booked.date; }).sort().pop() || "" : "" }; }
+  if (c.role === "booked") { var b = itemsBookedCount(k), dn = b.all > 0 && b.done === b.all; return { done: dn, date: dn ? jl(k).filter(function (l) { return isYes(l) && !noSup(l) && l.booked; }).map(function (l) { return l.booked.date; }).sort().pop() || "" : "" }; }
   if (!canMoney()) return LIVE.known(c); /* the client's payments are hidden from this person */
   var inv = CM(k).invoices.filter(function (v) { return isLive(v) && !isCN(v); });
   if (c.role === "deposit") { var dep = inv.filter(function (v) { return v.deposit; }), dd = dep.length > 0 && !depPlan(k) && dep.every(function (v) { return bal(v) <= 0.005; }); return { done: dd, date: dd ? last(dep) : "" }; }
@@ -1009,13 +1026,17 @@ var RULES = [
   ["Added by a person", "Someone added the warning by hand."],
   ["Pick differs from the client's yes", "The client said yes to one option or quote, and a different one is picked now."],
   ["Quote quantity differs", "The number a quote covers differs from the item's How many."],
-  ["Client billed or paid too much", "We billed more than the client price, or more came in than an invoice asks for."]];
+  ["Client billed or paid too much", "We billed more than the client price, or more came in than an invoice asks for."],
+  ["Low margin", "An item earns less than {marginWarn}% of its price. Hotel lines and our own staff are left out."],
+  ["Planned invoice not sent", "An invoice in the payment terms is past its date and has not gone out."],
+  ["No booking confirmation", "An item is booked and not paid yet, and no confirmation file is on it."]];
 /* a person without the client-price tick does not get the warnings that read out client money */
-var MONEY_RULES = [0, 1, 11, 12, 13, 20];
-function ruleText(i) { return RULES[i][1].replace(/\{(\w+)\}/g, function (m, k) { return D.settings[k]; }); }
+var MONEY_RULES = [0, 1, 11, 12, 13, 20, 21, 22];
+function ruleText(i) { return RULES[i][1].replace(/\{(\w+)\}/g, function (m, k) { var x = D.settings[k]; return x === undefined || x === null ? "(not set)" : x; }); }
 function problems(k) {
   var out = [], t = TODAY(), j = J(k), s = D.settings;
-  function add(rule, key, text, fix, grey) { out.push({ rule: rule, key: key, t: text, fix: fix, grey: !!grey }); }
+  /* name: the words for a card made from it, when the row itself holds client money */
+  function add(rule, key, text, fix, grey, name) { out.push({ rule: rule, key: key, t: text, fix: fix, grey: !!grey, name: name || "" }); }
   var depInv = CM(k).invoices.filter(function (v) { return v.deposit && !v.planned; })[0];
   CM(k).invoices.forEach(function (v) {
     if (!isLive(v) || isCN(v)) return;
@@ -1046,19 +1067,20 @@ function problems(k) {
     var q = picked(l), m = q ? qMain(q) : null, c = lineCost(l), p = linePrice(l);
     if (l.st === "dropped") return;
     if (m && m.valid && !l.booked) { var dv = days(t, m.valid); if (dv <= s.quoteWarnDays) add(2, "valid:" + m.id + ":" + m.valid, esc(supName(q)) + " quote for " + esc(l.n) + (dv < 0 ? " ran out on " : " runs out on ") + dShort(m.valid) + ".", { item: l.id, focus: "valid", q: m.id, label: "Edit quote date" }); }
-    if (l.est && !l.own) add(5, "recheck:" + l.id + ":" + (l.recheck || ""), "The cost of " + esc(l.n) + " is an estimate" + (l.recheck ? ": " + esc(l.recheck) : "."), { item: l.id, focus: "est", label: "Edit cost" });
+    if (l.est && !noSup(l)) add(5, "recheck:" + l.id + ":" + (l.recheck || ""), "The cost of " + esc(l.n) + " is an estimate" + (l.recheck ? ": " + esc(l.recheck) : "."), { item: l.id, focus: "est", label: "Edit cost" });
     if (l.orderBy && !l.booked) { var od = days(t, l.orderBy); if (od <= s.orderWarnDays) add(6, "order:" + l.id + ":" + l.orderBy, esc(l.n) + (od < 0 ? " should have been ordered by " : " must be ordered by ") + dShort(l.orderBy) + ".", { item: l.id, focus: "orderBy", label: "Edit order date" }); }
     if (dep && l.booked && before(l.booked.date)) add(9, "depbook:" + l.id + ":" + l.booked.date, esc(l.n) + " was booked " + dShort(l.booked.date) + ", before the deposit cleared" + (depOk ? " (" + dShort(depOn) + ")" : "") + (l.booked.exception ? ". Why: " + esc(l.booked.exception) : ". No reason written") + ".", { check: depIdx, label: depLbl }, !!l.booked.exception);
     if (l.g === "change" && isYes(l) && !l.nc && (!l.yes || !l.yes.how)) add(10, "noyes:" + l.id, esc(l.n) + " is marked confirmed with no written yes.", { item: l.id, focus: "yhow", label: "Write the client's yes" });
     if (p === null || p === undefined) add(11, "noprice:" + l.id, esc(l.n) + (hasOpts(l) && !optOf(l) ? ": pick the option the client wants, to set its price." : " has no client price."), { item: l.id, focus: "price", label: "Set price" });
-    if (c !== null && p !== null && p !== undefined && inHome(p, k) - c < -0.005 && !l.own && !l.nc && !takesOff(l)) add(13, "neg:" + l.id + ":" + p + ":" + c, esc(l.n) + " costs " + money(c) + " but we charge " + esc(cp(p, k)) + (isForeign(PC(k)) ? " (" + money(inHome(p, k)) + ")" : "") + ".", { item: l.id, focus: "price", label: "Edit price" });
+    if (c !== null && p !== null && p !== undefined && inHome(p, k) - c < -0.005 && !noSup(l) && !l.nc && !takesOff(l) && typeof l.full !== "number") add(13, "neg:" + l.id + ":" + p + ":" + c, esc(l.n) + " costs " + money(c) + " but we charge " + esc(cp(p, k)) + (isForeign(PC(k)) ? " (" + money(inHome(p, k)) + ")" : "") + ".", { item: l.id, focus: "price", label: "Edit price" });
     if (m && m.covers && l.needBy && m.covers !== l.needBy) add(14, "covers:" + m.id + ":" + m.covers + ":" + l.needBy, esc(supName(q)) + " quoted " + esc(l.n) + " for " + dShort(m.covers) + "; it is needed on " + dShort(l.needBy) + ".", { item: l.id, focus: "covers", q: m.id, label: "Edit quote date" });
     if (l.proofSent && !l.proofOk) { var ps = new Date(l.proofSent.length > 10 ? l.proofSent : l.proofSent + "T00:00:00"), hrs = (NOW() - ps) / 3600000; if (hrs >= s.proofHours) add(15, "proof:" + l.id + ":" + l.proofSent, "Proof for " + esc(l.n) + " sent " + dtShort(l.proofSent) + " has had no answer for " + Math.floor(hrs) + " hours: it counts as approved. Check it.", { item: l.id, focus: "proofOk", label: "Edit proof" }); }
     if (isYes(l) && l.approved && l.approved.q && l.pick && l.pick !== l.approved.q) add(18, "pickyes:" + l.id + ":" + l.pick, "The client said yes to " + esc(l.approved.sup || "another quote") + (l.approved.w ? " (" + esc(l.approved.w) + ")" : "") + " for " + esc(l.n) + "; " + esc(q ? supName(q) : "another quote") + " is picked now.", { item: l.id, focus: "price", label: "Edit pick" });
     if (m && typeof m.qty === "number" && m.unit !== "lot" && typeof l.qn === "number" && m.qty !== l.qn) add(19, "qty:" + m.id + ":" + m.qty + ":" + l.qty, esc(supName(q)) + " quoted " + esc(qtyTxt(m)) + " for " + esc(l.n) + "; the item needs " + esc(l.qty) + ".", { item: l.id, focus: "qty", q: m.id, label: "Edit quantity" });
   });
-  var noCost = jl(k).filter(function (l) { return l.st !== "dropped" && !l.own && !(isCredit(l) && !l.nc) && lineCost(l) === null; });
+  var noCost = jl(k).filter(function (l) { return l.st !== "dropped" && !noSup(l) && !(isCredit(l) && !l.nc) && lineCost(l) === null; });
   if (noCost.length) add(5, "nocost:" + noCost.map(function (l) { return l.id; }).join(","), noCost.length + " item" + (noCost.length === 1 ? " has" : "s have") + " no cost on file: " + noCost.map(function (l) { var pq = picked(l); return '<button class="crumb" type="button" data-item="' + l.id + '"' + (pq ? ' data-q="' + pq.id + '" data-focus="c"' : ' data-focus="cost"') + ">" + esc(l.n) + "</button>"; }).join(", ") + ".", null);
+  var thin = jl(k).filter(isThin); if (thin.length) add(21, "lowmargin:" + thin.map(function (l) { return l.id + "@" + marginOf(l); }).join(","), thin.length + " item" + (thin.length === 1 ? " earns" : "s earn") + " under " + s.marginWarn + "%: " + thin.map(function (l) { return '<button class="crumb" type="button" data-item="' + l.id + '" data-focus="price">' + esc(l.n) + "</button> " + marginOf(l).toFixed(Math.round(marginOf(l) * 100) % 10 ? 2 : 1) + "%"; }).join(", ") + ".", null, false, "Low margin on " + thin.length + " item" + (thin.length === 1 ? "" : "s"));
   var lateCards = jobCards(k).filter(isLate);
   if (lateCards.length) add(7, "cards:" + lateCards.map(function (c) { return c.id + "@" + nextDue(c); }).join(","), lateCards.length + " card" + (lateCards.length === 1 ? " is" : "s are") + " late.", { tab: "tasks" });
   lateChecks(k).forEach(function (c) { add(8, "check:" + c.t + ":" + c.due, '"' + esc(c.t) + '" was due ' + dShort(c.due) + ", " + days(c.due, t) + " days ago.", { check: j.checks.indexOf(c), label: "Open \"" + esc(c.t) + "\"" }); });
@@ -1066,9 +1088,15 @@ function problems(k) {
   var tt = totals(k);
   /* each provisional sum is checked on its own; the old "gap" warning is gone because a quotation's amount is the sum of its lines */
   tt.sums.forEach(function (s) { if (s.left < -0.005) add(12, "sum:" + s.id + ":" + r2(s.drawn + s.wait) + ":" + s.amt, "Items drawn from the provisional sum \"" + esc(s.d) + "\" add up to " + esc(cp(r2(s.drawn + s.wait), k)) + ", " + esc(cp(-s.left, k)) + " more than the " + esc(cp(s.amt, k)) + " set aside.", { signed: s.paper, label: "Open the signed quotation" }); });
-  jl(k).forEach(function (l) { if (l.g === "signed" && l.st === "dropped" && !jl(k).some(function (z) { return z.of === l.id && takesOff(z) && z.st !== "dropped"; })) add(12, "dropsigned:" + l.id, esc(l.n) + " is dropped but still in the client price (" + esc(cp(linePrice(l) || 0, k)) + "). Add a change line to take it off, for the variation order.", { item: l.id, label: "Open the item" }); });
+  jl(k).forEach(function (l) { if (onSigned(l) && !l.nc && l.st === "dropped" && !takerOf(l.id)) add(12, "dropsigned:" + l.id, esc(l.n) + " is dropped but still " + (l.direct ? "on the signed " + (l.g === "signed" ? "quotation" : "variation order") : "in the client price") + " (" + esc(cp(linePrice(l) || 0, k)) + "). Add a change line to take it off, for the variation order.", { item: l.id, label: "Open the item" }); });
   var np = noPaper(k); if (np.length) add(12, "nopaper:" + np.map(function (l) { return l.id; }).join(","), np.length + " approved " + (hasQuo(k) ? "change" : "item") + (np.length === 1 ? " is" : "s are") + " not on a " + (hasQuo(k) ? "variation order" : "signed quotation") + " yet: " + np.map(function (l) { return esc(l.n) + " (" + esc(cp(linePrice(l) || 0, k)) + ")"; }).join(", ") + "." + (np.every(function (l) { return !l.prov || handsBack(l); }) ? " " + (np.length === 1 ? "It counts" : "They count") + " in the client price already." : ""), { vo: hasQuo(k) ? "vo" : "new" });
-  var needsWork = function (l) { return l.st !== "dropped" && l.st !== "paid" && !l.own && !(isCredit(l) && !l.nc); };
+  var plate = plans(k).map(function (v) { var tm = termById(k, v.term); return { v: v, due: tm ? termDue(k, tm) : "" }; }).filter(function (x) { return x.due && x.due < t; });
+  if (plate.length) add(22, "latebill:" + plate.map(function (x) { return x.v.id + "@" + x.due; }).join(","), plate.length + " planned invoice" + (plate.length === 1 ? " is" : "s are") + " past the date and not sent: " + plate.map(function (x) { return esc(x.v.what || "Invoice") + " (" + dShort(x.due) + ")"; }).join(", ") + ".", { kpi: "money", label: "Open Money in" }, false, plate.length + " planned invoice" + (plate.length === 1 ? "" : "s") + " to send");
+  var noProof = jl(k).filter(function (l) { return l.booked && !l.booked.file && l.st !== "dropped" && l.st !== "paid" && !noSup(l); });
+  if (noProof.length) add(23, "noproof:" + noProof.map(function (l) { return l.id; }).join(","), noProof.length + " booked item" + (noProof.length === 1 ? " has" : "s have") + " no confirmation file: " + noProof.map(function (l) { return '<button class="crumb" type="button" data-item="' + l.id + '" data-focus="proof">' + esc(l.n) + "</button>"; }).join(", ") + ".", null);
+  var mv = movedLines(k); if (mv.length) add(12, "moved:lines:" + mv.map(function (x) { return x.l.id + "@" + x.d; }).join(","), mv.length + " signed line" + (mv.length === 1 ? " has" : "s have") + " a new sum since the paper was signed: " + mv.map(function (x) { return esc(x.l.n) + " (" + (x.d > 0 ? "+" : "") + esc(cp(x.d, k)) + ")"; }).join(", ") + ".", { moved: true }, false, mv.length + " signed line" + (mv.length === 1 ? " has" : "s have") + " a new sum");
+  if (canMoney()) CM(k).signed.forEach(function (p) { var c = copyOf(k, p.id), a = c && copySums(k, copyNow(c)).sum, b = c && paperAmt(k, p); if (c && Math.abs(a - b) > 0.005) add(12, "moved:" + c.id + ":" + b, esc(p.no) + " adds up to " + esc(cp(b, k)) + " now, but the client signed " + esc(cp(a, k)) + ".", { signed: p.id, label: "Open the paper" }, false, "Check " + p.no + " against its signed copy"); });
+  var needsWork = function (l) { return l.st !== "dropped" && l.st !== "paid" && !noSup(l) && !(isCredit(l) && !l.nc); };
   var orphan = jl(k).filter(function (l) { var c = l.card && cardById(l.card); return needsWork(l) && (!c || c.list === ARCH); });
   if (orphan.length) add(16, "orphan:" + orphan.map(function (l) { return l.id; }).join(","), orphan.length + " item" + (orphan.length === 1 ? " has" : "s have") + " no task, so nobody owns the work: " + orphan.map(function (l) { return esc(l.n); }).join(", ") + ".", { make: orphan.map(function (l) { return l.id; }) });
   jl(k).forEach(function (l) { var c = l.card && cardById(l.card); if (needsWork(l) && c && isDone(c)) add(16, "donecard:" + l.id + ":" + c.id + ":" + l.st, esc(l.n) + " is at \"" + ST[l.st] + "\", but its card sits in " + DONE + ". Reopen it so someone owns the rest.", { reopen: c.id }); });
@@ -1099,10 +1127,10 @@ function moneyTile(k, m) {
   return { l: L, t: T.length ? [T[0][2], T[0][3], T[0][4]] : Math.abs(m.left) <= 0.005 ? ["good", m.toCome + m.toMove <= 0.005 ? "All billed and paid" : "All billed"] : null };
 }
 var WKINDS = ["Money", "Quotes", "Costs", "Tasks", "Dates", "Notes"];
-var WKIND_OF = [0, 0, 1, 0, 0, 2, 4, 3, 4, 0, 1, 1, 0, 2, 1, 3, 3, 5, 1, 1, 0];
+var WKIND_OF = [0, 0, 1, 0, 0, 2, 4, 3, 4, 0, 1, 1, 0, 2, 1, 3, 3, 5, 1, 1, 0, 2, 0, 1];
 function warnKind(p) { return WKINDS[WKIND_OF[p.rule]]; }
 /* red: already wrong. amber: coming up, or a note on why is written */
-function warnSoon(p) { return p.grey || /^(nodue|nopaycard|recheck|w|partdue):/.test(p.key) || / (runs out on|is due|must be ordered by) /.test(p.t); }
+function warnSoon(p) { return p.grey || /^(nodue|nopaycard|recheck|w|partdue|noproof):/.test(p.key) || / (runs out on|is due|must be ordered by) /.test(p.t); }
 function warnHtml(p) {
   var f = p.fix || {}, btn = function (attr, label) { return '<button class="btn-warn" type="button" ' + attr + ">" + label + "</button>"; };
   var b = [];
@@ -1116,6 +1144,7 @@ function warnHtml(p) {
     if (f.inv) b.push(btn('data-editinvl="' + f.inv + '"', f.label || "Edit the invoice"));
     if (f.payinv) b.push(btn('data-payinv="' + f.payinv + '"', "Record payment"));
     if (f.refund) b.push(btn('data-refund="' + f.refund + '"', "Record a refund"));
+    if (f.moved) b.push(btn('data-moved="1"', "Add the difference"));
     if (f.kpi) b.push(btn('data-kpi="' + f.kpi + '"', f.label));
     if (f.vo) b.push(btn('data-signed="' + f.vo + '"', f.vo === "vo" ? "Add the variation order" : "Add the signed quotation"));
     if (f.tab) b.push(btn('data-t-go="' + f.tab + '"', "See them"));
@@ -1335,7 +1364,7 @@ function kindIn(c, n) {
   if (first >= 0) for (var s1; (s1 = take(function (x) { return x.item && x.act === "price" && !x.done; }));) list.splice(list.map(function (s) { return s.k; }).indexOf(defs[first].id), 0, s1);
   c.steps = at < 0 ? own.concat(list) : own.slice(0, at).concat(list, own.slice(at));
   var its = D.items.filter(function (l) { return l.card === c.id && l.st !== "dropped"; });
-  ["yes", "book"].forEach(function (a) { var l = its.filter(function (x) { return !(a === "yes" ? isYes(x) : x.booked || x.own) && !c.steps.some(function (s) { return s.item === x.id && s.act === a; }); }); if (l.length === 1) kindTakes(c, l[0], a); });
+  ["yes", "book"].forEach(function (a) { var l = its.filter(function (x) { return !(a === "yes" ? isYes(x) : x.booked || noSup(x)) && !c.steps.some(function (s) { return s.item === x.id && s.act === a; }); }); if (l.length === 1) kindTakes(c, l[0], a); });
   return add;
 }
 /* the step is no longer one of a kind */
@@ -1428,7 +1457,7 @@ function linkItem(l, cid) {
 function itemStepsOn(nc, l) {
   var has = function (a) { return nc.steps.some(function (s) { return s.item === l.id && s.act === a; }); }, add = function (t, n, a) { var s = { t: t + ", " + sn(l), done: false, who: nc.owner, due: addDays(TODAY(), n), item: l.id, act: a }; giveStep(s); nc.steps.push(s); };
   if (!isYes(l) && l.st !== "dropped" && !has("yes") && !kindTakes(nc, l, "yes")) add("Client says yes in writing", D.template.stepDays.yes, "yes");
-  if (!l.booked && !l.own && l.st !== "dropped" && !has("book") && !kindTakes(nc, l, "book")) add("Book in writing", D.template.stepDays.bookBeforeYes, "book");
+  if (!l.booked && !noSup(l) && l.st !== "dropped" && !has("book") && !kindTakes(nc, l, "book")) add("Book in writing", D.template.stepDays.bookBeforeYes, "book");
 }
 /* changing the job takes off the items of the old job; no job at all is fine */
 function cardJob(c, k) {
@@ -1609,7 +1638,7 @@ function noteForm(id) {
 function ruleNo(name) { for (var i = 0; i < RULES.length; i++) if (RULES[i][0] === name) return i; return -1; }
 function canRuleOff(k) { return isAdmin() || (J(k) && J(k).lead === state.who); }
 /* a row's steady name: what it is about, without the dates and amounts that move */
-function warnStem(key) { var a = String(key).split(":"); return /^(cards|nocost|orphan|stage)$/.test(a[0]) ? a[0] : a[0] + ":" + a[1]; }
+function warnStem(key) { var a = String(key).split(":"); return /^(cards|nocost|orphan|stage|lowmargin|latebill|noproof)$/.test(a[0]) ? a[0] : a[0] + ":" + a[1]; }
 function warnDate(key) { var m = /:(\d{4}-\d\d-\d\d)$/.exec(key); return m ? m[1] : ""; }
 /* an older record does not say if the row was red when it was marked: a row with a date was amber up to that date */
 function seenRed(key, s) { if (typeof s.red === "boolean") return s.red; var d = /^(valid|due|order):/.test(key) ? warnDate(key) : ""; return d ? s.date > d : true; }
@@ -1625,6 +1654,7 @@ function warnWrap(k, out) {
 function warnCard(k, p) { var st = warnStem(p.key); return D.cards.filter(function (c) { return c.job === k && c.warn === st && c.list !== ARCH; }).pop() || null; }
 /* a card title everyone on the board can read: the first sentence of the warning, cut before the first amount */
 function warnTitle(p) {
+  if (p.name) return p.name;
   var d = document.createElement("div"); d.innerHTML = p.t; d.querySelectorAll(".small").forEach(function (x) { x.remove(); });
   var s = d.textContent.replace(/\s+/g, " ").trim(), m = s.search(/\s\(?(received )?-?\d{1,3}(,\d{3})*\.\d{2}\b/), cut = m >= 0;
   if (cut) s = s.slice(0, m).replace(/(\s+(by|of|at|to|up to|add up to|is|costs|was paid|for))+$/i, "").trim();
@@ -2970,8 +3000,8 @@ function markYes(l, how, date, file) {
   hist(l, "Client said yes" + (q ? " to " + supName(q) : "") + (canMoney() ? " at " + cp(p, l.job) : "") + ": " + how);
   var c = l.card && cardById(l.card);
   if (c && c.list !== ARCH) { tickOrAdd(c, /yes/i, "Client said yes: " + how, l.id, "yes"); cardTo(c, LR("do"), "client said yes"); }
-  /* a yes to a line that takes a signed line off drops that signed line */
-  if (takesOff(l) && l.of) { var tg = itemById(l.of); if (tg) { if (tg.st !== "dropped") dropItem(tg, "Taken off by the change line \"" + l.n + "\""); tg.removedBy = l.id; } }
+  /* a yes to a line that takes a signed line off drops that signed line. A yes to a line "instead of" another drops the other */
+  takeOff(l);
   syncStatus(l); return c;
 }
 function markBooked(l, date, terms, file, exc) {
@@ -2982,21 +3012,46 @@ function markBooked(l, date, terms, file, exc) {
   syncStatus(l);
 }
 function unBook(l) { l.booked = null; untick(l, "book"); syncStatus(l); }
-function unYes(l) { l.st = "quoted"; l.yes = null; l.booked = null; l.approved = null; untick(l, "yes"); untick(l, "book"); putBack(l); }
-/* fix run A: a signed line and the change line that takes it off move together */
-function takerOf(id, skip, yesOnly) { return D.items.filter(function (x) { return x.of === id && x !== skip && takesOff(x) && x.st !== "dropped" && (!yesOnly || isYes(x)); })[0] || null; }
-function takerSay(id, skip) { var x = takerOf(id, skip), o = itemById(id); return x ? '"' + (o ? o.n : "That line") + '" already has a change line that takes it off: "' + x.n + '", ' + (isYes(x) ? "client said yes" : "waiting for the client's yes") + ". A signed line comes off once." + (isYes(x) ? "" : " To start again, drop that change line first.") : ""; }
-/* the change line no longer counts: the signed line it took off comes back. A line a person had dropped before the yes stays dropped. */
-function putBack(l) {
-  var tg = takesOff(l) && l.of ? itemById(l.of) : null; if (!tg || tg.removedBy !== l.id) return;
-  tg.removedBy = ""; if (tg.st === "dropped" && String(tg.why || "").indexOf("Taken off by the change line") === 0) { restoreItem(tg); hist(tg, "The change that took it off no longer counts: " + l.n); }
+function unYes(l) { var a = l.yes && l.yes.after; if (l.basis === "markup" && !hasOpts(l) && !isPct(l) && isLocked(l)) l.priceAuto = true; /* the mark-up counts again, as before the yes */ l.st = "quoted"; l.yes = null; l.booked = null; l.approved = null; untick(l, "yes"); untick(l, "book"); putBack(l, a); }
+/* several lines may stand in for 1 line: only 1 of them counts. The one that has the yes now, or null */
+function rivalOf(l) { return l.ck === "instead" && l.of ? jl(l.job).filter(function (x) { return x !== l && x.ck === "instead" && x.of === l.of && holds(x); })[0] || null : null; }
+function rivalHeld(l) { var x = rivalOf(l); return !x || !(inPaper(x) || papOf(x) || x.booked || invs(x).length) ? "" : '"' + x.n + '" has the client\'s yes already and is ' + (inPaper(x) ? "on signed paper " + (papOf(x) || { no: x.vo }).no + ". It counts until the client agrees to take it off." : papOf(x) ? "on signed paper " + papOf(x).no + ". Drop it there first." : "booked or invoiced. Undo that first."); }
+function rivalSay(l) { var x = rivalOf(l); return x ? " " + sn(x) + " goes back to waiting: only 1 of them counts." : ""; }
+/* the yes of the first one is kept behind the new yes, so undo brings it back. after: the yeses before this one, the last one first */
+function rivalBack(l) {
+  var x = rivalOf(l); if (!l.yes || !x) return; var y = x.yes || {};
+  l.yes.after = [{ id: x.id, how: y.how || "", date: y.date || "" }].concat((y.after || []).filter(function (z) { return z.id !== l.id; })); if (y.file) x.yesFile = y.file;
+  x.st = "quoted"; x.yes = null; x.approved = null; untick(x, "yes"); syncStatus(x); hist(x, "Back to waiting: the client said yes to \"" + l.n + "\" since");
 }
-function takeOff(l) { var tg = takesOff(l) && l.of ? itemById(l.of) : null; if (!tg) return; if (tg.st !== "dropped") dropItem(tg, "Taken off by the change line \"" + l.n + "\""); tg.removedBy = l.id; }
-function takesBack(l) { var tg = itemById(l.of); return !!tg && tg.removedBy === l.id && tg.st === "dropped" && String(tg.why || "").indexOf("Taken off by the change line") === 0; }
+/* the price of a line that waits again was changed: the yes from before was for another price, so undo does not bring it back */
+function yesFacts(l) { return JSON.stringify([linePrice(l), !!l.direct]); }
+function choiceMoved(l, was) { if (l.ck !== "instead" || isYes(l) || yesFacts(l) === was) return; delete l.yesFile; jl(l.job).forEach(function (x) { if (x.ck === "instead" && x.of === l.of && x.yes && x.yes.after) { x.yes.after = x.yes.after.filter(function (y) { return y.id !== l.id; }); if (!x.yes.after.length) delete x.yes.after; } }); }
+/* fix run A: a signed line and the change line that takes it off move together */
+function takerOf(id, skip, yesOnly) { return D.items.filter(function (x) { return x.of === id && x !== skip && takesOff(x) && (holds(x) || (!yesOnly && x.st === "quoted")); })[0] || null; }
+function takerSay(id, skip) { var x = takerOf(id, skip), o = itemById(id); return x ? '"' + (o ? o.n : "That line") + '" already has a change line that takes it off: "' + x.n + '", ' + (holds(x) ? "client said yes" : "waiting for the client's yes") + ". A signed line comes off once." + (holds(x) ? "" : " To start again, drop that change line first.") : ""; }
+/* the change line no longer counts: the signed line it took off comes back. A line a person had dropped before the yes stays dropped. */
+function putBack(l, after) {
+  if (holds(l)) return; var tg = clearsOff(l) && l.of ? itemById(l.of) : null; if (!tg || tg.removedBy !== l.id) return; after = after || (l.yes && l.yes.after) || []; if (l.yes) delete l.yes.after;
+  /* the choice before this one counts again, when it still waits */
+  for (var i = 0; i < after.length; i++) { var x = itemById(after[i].id); if (!x || x.st !== "quoted" || x.ck !== "instead" || x.of !== l.of) continue; var yf = x.yesFile; markYes(x, after[i].how, after[i].date, yf || ""); if (yf) delete x.yesFile; if (after.length > i + 1) x.yes.after = after.slice(i + 1); return; }
+  var y = jl(l.job).filter(function (x) { return x !== l && x.of === tg.id && clearsOff(x) && holds(x); })[0]; if (y) { tg.removedBy = y.id; if (wasOff(tg)) tg.why = offWords(y); return; }   /* another change keeps it off */
+  tg.removedBy = ""; if (tg.st === "dropped" && wasOff(tg)) { restoreItem(tg); hist(tg, "The change that took it off no longer counts: " + l.n); }
+  if (clearsOff(tg) && holds(tg)) takeOff(tg);
+}
+/* a line that came off a paper may not count any more: what it had taken off comes back */
+function settleOff(job) { jl(job).forEach(function (l) { if (clearsOff(l) && l.st === "dropped") putBack(l); }); }
+function takeOff(l) { var tg = clearsOff(l) && l.of ? itemById(l.of) : null; if (!tg) return; rivalBack(l); if (tg.st !== "dropped") dropItem(tg, offWords(l)); else if (wasOff(tg)) tg.why = offWords(l); tg.removedBy = l.id; if (clearsOff(tg)) putBack(tg); }
+/* what comes back when this line no longer counts, in words */
+function backSay(l) { var a = (l.yes && l.yes.after || []).map(function (y) { return itemById(y.id); }).filter(function (x) { return x && x.st === "quoted" && x.ck === "instead" && x.of === l.of; })[0]; return clearsOff(l) && takesBack(l) ? " " + sn(a || itemById(l.of)) + (a ? " counts again." : " comes back with its price.") : ""; }
+function offSay(l) { var tg = takesOff(l) && l.of ? itemById(l.of) : null; return tg ? backSay(tg) : ""; }
+function takesBack(l) { var tg = itemById(l.of); return !!tg && tg.removedBy === l.id && tg.st === "dropped" && wasOff(tg); }
 /* why a dropped line cannot be brought back, or "" */
 function noRestore(l) {
-  if (takesOff(l)) return l.of ? takerSay(l.of, l) : "";
-  var x = takerOf(l.id, null, true); return x ? 'The client agreed to take this line off, in the change line "' + x.n + '". Undo the client\'s yes on that change first, and this line comes back with it.' : "";
+  if (takesOff(l) && l.of && takerSay(l.of, l)) return takerSay(l.of, l);
+  var y = D.items.filter(function (z) { return z.ck === "instead" && z.of === l.id && holds(z); })[0]; if (y) return 'The client chose "' + y.n + '" instead. ' + (inPaper(y) ? "Take that off its signed paper first" : "Undo that yes first") + ", and this line comes back with it.";
+  var o = insteadOf(l); if (o && isYes(l) === false && l.prevSt && l.prevSt !== "quoted" && isYes(o)) return 'The client said yes to "' + o.n + '" since. Undo that yes first.';
+  if (l.prevSt && l.prevSt !== "quoted" && rivalHeld(l)) return rivalHeld(l);
+  var x = takerOf(l.id, null, true); return x ? 'The client agreed to take this line off, in the change line "' + x.n + '". ' + (inPaper(x) ? "Take that change off its signed paper first" : "Undo the client\'s yes on that change first") + ", and this line comes back with it." : "";
 }
 /* end of fix run A */
 function dropItem(l, why) {
@@ -3023,7 +3078,7 @@ function itemSteps(l, owner, lead, withPrice) {
   var st = [{ t: liveQuotes(l).length ? "Check the quote and the cost" : "Get quotes", done: false, who: owner, due: addDays(TODAY(), sd.quote), item: l.id, act: "quote" }];
   if (withPrice) st.push({ t: "Set the client price", done: false, who: lead, due: addDays(TODAY(), sd.price), item: l.id, act: "price" });
   if (!isYes(l)) st.push({ t: "Client says yes in writing", done: false, who: lead, due: addDays(TODAY(), sd.yes), item: l.id, act: "yes" });
-  if (!l.booked && !l.own) st.push({ t: "Book in writing", done: false, who: owner, due: addDays(TODAY(), isYes(l) ? sd.book : sd.bookBeforeYes), item: l.id, act: "book" });
+  if (!l.booked && !noSup(l)) st.push({ t: "Book in writing", done: false, who: owner, due: addDays(TODAY(), isYes(l) ? sd.book : sd.bookBeforeYes), item: l.id, act: "book" });
   return st;
 }
 function makeCardsFor(ids) {
@@ -3039,11 +3094,26 @@ function factsMoved(l, v) { return (v.times === "" ? null : num(v.times)) !== (t
 function paperLinesOf(l) { var out = []; CM(l.job).signed.forEach(function (p) { if (!isVO(p)) (p.lines || []).forEach(function (x) { if (x.item === l.id && x.kind !== "prov") out.push({ p: p, x: x }); }); }); return out; }
 /* the unit price that gives this total: to the cent when it can, with more decimals when it must */
 function unitFor(o, total) { var one = Object.assign({}, o, { price: 1 }), m = (typeof o.qty === "number" ? o.qty : 1) * (typeof o.times === "number" ? o.times : 1) * (1 + (o.pp ? (typeof o.svc === "number" ? o.svc : D.settings.svcRate) : 0) / 100), u = m ? total / m : total; for (var dp = 2; dp <= 6; dp += 2) { var y = +u.toFixed(dp); if (plTotal(Object.assign(one, { price: y })) === total) return y; } return u; }
+/* a line that takes another off follows it until it is signed itself: its sum, its number, and who pays. was: the sum before. A credit a person typed at another sum stays. anew: the line is on a new paper */
+function offMoves(l, was, anew) {
+  var p = linePrice(l); jl(l.job).forEach(function (c) {
+    if (c.of !== l.id || !takesOff(c) || inPaper(c)) return;
+    if (typeof p === "number" && (anew || (typeof was === "number" && c.price === (was ? -was : 0)))) { c.price = p ? -p : 0; if (c.approved) c.approved.price = c.price; c.qn = typeof l.qn === "number" ? -l.qn : null; c.unit = c.qn === null ? "" : l.unit || ""; c.times = l.times; c.qty = qtyText(c); }
+    if (!!c.direct !== !!l.direct) c.direct = !!l.direct;
+  });
+}
+/* a line that leaves its paper while the change that took it off is signed on another one: that paper goes first */
+function offHeld(job, ls, no) { var x = jl(job).filter(function (c) { return takesOff(c) && inPaper(c) && c.vo !== no && ls.some(function (l) { return l && l.id === c.of; }); })[0]; return x ? '"' + x.n + '" on ' + x.vo + " takes off a line of this paper. Take it off that paper first." : ""; }
+/* a price that reaches the full price is no waiver and no discount any more */
+function fullGone(l) { var p = linePrice(l); if (typeof l.full === "number" && typeof p === "number" && !(l.full > p)) { l.full = null; hist(l, "No full price is shown any more"); } }
+/* a corrected price is a fixed price: it follows no cost, no mark-up and no other line any more */
+function fixedNow(l) {
+  if (l.follow) hist(l, "No longer follows cost: the corrected price is a fixed price"); if (isPct(l)) { l.pct = null; l.pctOf = []; hist(l, "No longer a percentage of other lines: the corrected price is a fixed price"); }
+  if (l.follow || l.basis === "markup") { l.follow = false; l.markup = null; l.basis = "price"; }
+}
 function fixPaperLine(l, on) {
   var p = linePrice(l), said = "", f = { qty: typeof l.qn === "number" ? l.qn : null, times: typeof l.times === "number" ? l.times : null, unit: l.unit || "", pp: !!l.pp, svc: l.pp ? svcOf(l) : null };
   if (p === null || p === undefined) return "";
-  /* a removal still waiting for the client takes off the corrected amount */
-  D.items.forEach(function (c) { if (c.of === l.id && takesOff(c) && c.st === "quoted") c.price = p ? -p : 0; });
   var up = unitFor(f, p); if (typeof l.unitPrice === "number" || on.length) l.unitPrice = f.qty === null ? null : up;
   on.forEach(function (o) {
     var was = cp(o.x.amt || 0, l.job); Object.assign(o.x, f, { price: up, amt: p });
@@ -3068,15 +3138,30 @@ function stripHtml(l) {
   var i = ISTEPS.map(function (s) { return s[0]; }).indexOf(l.st);
   return '<div class="istrip" role="group" aria-label="Where the item is">' + ISTEPS.map(function (s, j) { return '<button type="button" class="' + (j < i ? "done" : j === i ? "now" : "") + '" data-ststep="' + s[0] + '">' + (j < i ? "\u2713 " : "") + s[1] + "</button>"; }).join("") + "</div>";
 }
+function markText(x) { return x === null ? "" : String(x); }
+/* Own staff or the mark-up rule changed in the form: the mark-up box follows only while it still holds the rule's own number */
+function houseMove() {
+  var d = itemDraft, l = d.id === "new" ? null : itemById(d.id), me = document.getElementById("f_markup"); if (!me || isLocked(l)) return;
+  var was = markText(houseMark(d.job, !l && d.v.own, d.v.mkRule)); readDraft(); var now = markText(houseMark(d.job, !l && d.v.own, d.v.mkRule));
+  if (was !== now && (d.v.by === "markup" || me.value.trim() === "") && me.value.trim() === was) { me.value = now; liveCalc("markup"); } else liveCalc("");
+}
+/* a new line takes the rule of its category, and more of a line takes over what that line is: client pays direct, its mark-up rule. A rule or a mark-up the person chose stays */
+function startKind(was) {
+  var d = itemDraft, v = d.v, o = v.ck === "more" && v.of ? itemById(v.of) : null, mk = function () { return markText(houseMark(d.job, v.own, v.mkRule)); }, m0 = mk();
+  if (o) { v.direct = !!o.direct; v.opt = !!o.opt && !isLocked(o); v.mkRule = o.mkRule || catRule(o.cat); d.took = true; }
+  else { if (d.took) { v.direct = v.opt = d.took = false; v.mkRule = catRule(v.cat); } else if (v.mkRule === catRule(was)) v.mkRule = catRule(v.cat); }
+  if (v.ck) v.opt = false;   /* optional is a choice before the yes: a change of an agreed line is never optional */
+  if (v.by === "markup" && v.markup === m0) { v.markup = v.direct ? "" : mk(); if (v.direct) v.by = "price"; }
+}
 function initVals(l, job) {
   var p = l ? linePrice(l) : null, typed = !!l && l.ov !== null && l.ov !== undefined, lk = isLocked(l);
   return { n: l ? l.n : "", qn: l && typeof l.qn === "number" ? String(l.qn) : "", qunit: l ? l.unit || "" : "", cost: typed ? l.ov.toFixed(2) : "", costTyped: typed,
-    markup: !l ? String(D.settings.markup) : l.priceAuto && !lk && l.markup !== null && l.markup !== undefined ? String(l.markup) : "",
-    unitPrice: l && l.basis === "unit" && typeof l.unitPrice === "number" ? l.unitPrice.toFixed(2) : "",
+    markup: !l ? markText(houseMark(job, false, "")) : l.priceAuto && !lk && l.markup !== null && l.markup !== undefined ? String(l.markup) : "",
+    unitPrice: l && l.basis === "unit" && typeof l.unitPrice === "number" ? unitBox(l.unitPrice) : "",
     price: p === null || p === undefined ? "" : p.toFixed(2), by: !l ? "markup" : lk ? "price" : l.priceAuto ? "markup" : l.basis === "unit" ? "unit" : "price",
     est: l ? !!l.est : false, recheck: l ? l.recheck || "" : "", needBy: l ? l.needBy || "" : jS(J(job)), orderBy: l ? l.orderBy || "" : "",
     proofSent: l ? l.proofSent || "" : "", proofOk: l ? l.proofOk || "" : "",
-    own: l ? !!l.own : false, nc: l ? !!l.nc : false, from: l ? !!l.from : false, sec: l ? l.sec || "" : "", cat: l ? l.cat || "" : "", desc: l ? l.desc || "" : "", times: l && typeof l.times === "number" ? String(l.times) : "", tw: l ? l.tw || "" : "", pp: l ? !!l.pp : false, prov: l ? l.prov || "" : "", follow: l ? !!l.follow : false, ck: "", of: "", task: "",
+    own: l ? !!l.own : false, nc: l ? !!l.nc : false, from: l ? !!l.from : false, sec: l ? l.sec || "" : "", cat: l ? l.cat || "" : "", desc: l ? l.desc || "" : "", times: l && typeof l.times === "number" ? String(l.times) : "", tw: l ? l.tw || "" : "", pp: l ? !!l.pp : false, prov: l ? l.prov || "" : "", follow: l ? !!l.follow : false, mkRule: l ? l.mkRule || "" : "", how: isPct(l) ? "pct" : l && l.guestsOf ? "guest" : "one", pct: l && typeof l.pct === "number" ? String(l.pct) : "", pctOf: l ? (l.pctOf || []).slice() : [], guestsOf: l ? l.guestsOf || "job" : "job", instead: l && l.ck === "instead" ? l.of : "", opt: l ? !!l.opt : false, direct: l ? !!l.direct : false, full: l && typeof l.full === "number" ? l.full.toFixed(2) : "", ck: "", of: "", task: "",
     unlock: "", swapwhy: "", paper: "", kind: autoKind("item"), asked: "", owner: J(job).lead };
 }
 function itemDlg(id, opts) {
@@ -3214,11 +3299,13 @@ function liveCalc(src) {
   if (src === "unit") v.by = ue.value.trim() !== "" ? "unit" : "price";
   var mk = me ? num(me.value) : null, up = ue ? num(ue.value) : null;
   if (d.opts.length && !locked) { var po = d.opts.filter(function (x) { return x.id === d.optPick; })[0]; var opt = po && typeof po.price === "number" ? po.price : null; pe.value = opt === null ? "" : opt.toFixed(2); }
+  else if (!locked && v.how === "pct") { var ps = num(v.pct) === null ? null : pctSum({ id: l ? l.id : "", pct: num(v.pct), pctOf: v.pctOf }), pn = pctOn({ id: l ? l.id : "", pctOf: v.pctOf }); pe.value = ps === null ? "" : ps.toFixed(2); }
   else if (!locked && v.by === "markup" && mk !== null && cost !== null) pe.value = withMarkup(cost / pr, mk).toFixed(2);
   else if (!locked && v.by === "unit" && up !== null && qn !== null) pe.value = r2(up * qn * mult + 1e-9).toFixed(2);
   var price = num(pe.value), hpr = price === null ? null : inHome(price, d.job);
   var worked = cost && price !== null ? r2((hpr / cost - 1) * 100) : null;
-  if (me && v.by !== "markup") { me.value = worked === null ? "" : String(worked); me.placeholder = worked === null ? (cost === 0 ? "zero cost" : String(D.settings.markup)) : ""; }
+  var hm = houseMark(d.job, !l && v.own, v.mkRule); if (hm === null) hm = D.settings.markup;
+  if (me && v.by !== "markup") { me.value = worked === null ? "" : String(worked); me.placeholder = worked === null ? (cost === 0 ? "zero cost" : String(hm)) : ""; }
   if (ue && (v.by !== "unit" || locked)) ue.value = locked && !fixing && l && typeof l.unitPrice === "number" ? money(l.unitPrice) : price !== null && qn ? (ue.readOnly ? money(r2(price / (qn * mult))) : r2(price / (qn * mult)).toFixed(2)) : "";
   if (ue) ue.placeholder = qn ? "worked out" : "needs one number";
   var hs = g("h_sup"), pq2 = w.q;
@@ -3229,34 +3316,37 @@ function liveCalc(src) {
     w.from === "quote" ? "From " + w.sup + "'s quote" + (w.ex ? ", plus extra costs " + money(w.ex) : "") + oldTxt + ", before GST." :
     w.from === "old" ? "Only an earlier supplier's invoices so far: " + money(w.old) + "." : "No cost yet: pick a supplier's quote, or type the cost.";
   var om = g("o_margin");
-  if (om) { var m = v.nc ? (cost === null ? null : -cost) : cost !== null && price !== null ? r2(hpr - cost) : null; om.innerHTML = v.nc && m !== null ? '<span class="bad-text">' + money(m) + "</span>" : v.own ? (price === null ? "our fee" : money(hpr) + " (our fee)") : m === null ? '<span class="small">needs a cost and a price</span>' : '<span class="' + (m < 0 ? "bad-text" : "") + '">' + money(m) + "</span> (" + pct(m, hpr) + ")"; }
+  if (om) { var m = v.nc ? (cost === null ? null : -cost) : cost !== null && price !== null ? r2(hpr - cost) : null; om.innerHTML = v.nc && m !== null ? '<span class="bad-text">' + money(m) + "</span>" : v.direct ? '<span class="small">not ours to bill</span>' : v.own ? (price === null ? "our fee" : money(hpr) + " (our fee)") : m === null ? '<span class="small">needs a cost and a price</span>' : '<span class="' + (m < 0 ? "bad-text" : "") + '">' + money(m) + "</span> (" + pct(m, hpr) + ")"; }
   var sp = g("s_price"); if (sp) sp.textContent = v.nc ? "Not charged" : price === null ? "not set" : (v.from ? "from " : "") + PT(price);
-  var sc = g("s_cost"); if (sc) sc.textContent = v.own ? "0.00, our fee" : cost === null ? "missing" : money(cost);
+  var sc = g("s_cost"); if (sc) sc.textContent = v.direct ? "client pays" : v.own ? "0.00, our fee" : cost === null ? "missing" : money(cost);
   var smt = g("s_meter"); if (smt) { var cs = v.nc ? 0 : cost !== null && price ? Math.max(0, Math.min(100, cost / hpr * 100)) : 0, ms = !v.nc && cost !== null && price ? Math.max(0, 100 - cs) : 0; smt.children[0].style.width = cs.toFixed(1) + "%"; smt.children[1].style.width = ms.toFixed(1) + "%"; }
   var omk = g("o_markup"); if (omk) omk.textContent = worked === null ? (cost === 0 ? "zero cost" : "needs a cost") : "works out to " + worked + "%";
   var op = g("o_price"); if (op) op.innerHTML = esc(PT(fixing ? oldPrice : price)) + ' <span class="lock">locked</span>';
   var hp = g("h_price"), t = "";
   if (locked) t = fixing ? "It was " + PT(oldPrice) + ". Type the corrected price and the reason." + (l.g === "signed" ? " Its line on the signed paper is corrected too." : "") + (l.follow ? " This line follows our cost: a corrected price is a fixed price and no longer follows cost." : "") : (l.g === "signed" ? "The price on the signed quotation." : "Locked since the client's yes.");
+  else if (v.how === "pct") t = !v.pctOf.length ? "Tick the lines it counts on." : num(v.pct) === null ? "Type the percentage." : pn === null ? "These lines have no price yet." : num(v.pct) + "% of " + PT(pn) + " = " + PT(price) + ". It follows these lines until the paper is signed.";
   else if (d.opts.length) t = d.optPick ? "The price is the option marked Picked." : "The client picks 1 of the options below. Mark the one picked to set the price.";
-  else if (cost === null) t = "Type a mark-up % or a client price. The margin shows once there is a cost.";
-  else if (cost === 0) t = "There is no mark-up on a zero cost. Type the client price.";
+  else if (v.direct && !(v.by === "unit" && up !== null && qn !== null)) t = "The client pays the supplier this price. We do not bill it.";
+  else if (cost === null && !(v.by === "unit" && price !== null)) t = "Type a mark-up % or a client price. The margin shows once there is a cost.";
+  else if (cost === 0 && v.by !== "unit") t = "There is no mark-up on a zero cost. Type the client price.";
   else if (v.by === "markup" && mk !== null) t = "Cost " + money(cost) + " + " + mk + "% = " + (pr !== 1 ? money(hpr) + ", at " + pr + " is " : "") + PT(price) + ". Type a client price instead to set it by hand.";
   else if (v.by === "unit" && up !== null && qn !== null) t = "Unit price " + PT(up) + " \u00d7 " + qn + (tmv !== null && tmv !== 1 ? " \u00d7 " + tmv : "") + (v.pp ? ", plus the service charge," : "") + " = " + PT(price) + ". If the quantity changes, the unit price stays.";
-  else if (price !== null) t = "You typed the client price, so the mark-up works out to " + worked + "%. If the quantity changes, the total stays. Type " + D.settings.markup + " in Mark-up % and the price becomes " + PT(withMarkup(cost / pr, D.settings.markup)) + ".";
-  else t = "Type " + D.settings.markup + " in Mark-up % and the price becomes " + PT(withMarkup(cost / pr, D.settings.markup)) + ", or type a client price.";
+  else if (price !== null) t = "You typed the client price, so the mark-up works out to " + worked + "%. If the quantity changes, the total stays. Type " + hm + " in Mark-up % and the price becomes " + PT(withMarkup(cost / pr, hm)) + ".";
+  else t = "Type " + hm + " in Mark-up % and the price becomes " + PT(withMarkup(cost / pr, hm)) + ", or type a client price.";
   if (hp) hp.textContent = t;
 }
 function numOrRaw(x) { x = String(x === null || x === undefined ? "" : x).trim(); return x === "" ? null : (num(x) === null ? x : num(x)); }
 function readDraft() {
   var d = itemDraft; if (!d || !dlg.querySelector("[data-ipanel]")) return;
   var v = d.v, g = function (id) { return document.getElementById(id); };
-  ["n", "markup", "price", "recheck", "needBy", "orderBy", "unlock", "asked", "paper", "kind", "owner", "swapwhy", "sec", "cat", "desc", "times", "tw", "prov", "ck", "of", "task"].forEach(function (k) { var el = g("f_" + k); if (el) v[k] = el.value.trim(); });
+  ["n", "markup", "mkRule", "how", "pct", "guestsOf", "instead", "full", "price", "recheck", "needBy", "orderBy", "unlock", "asked", "paper", "kind", "owner", "swapwhy", "sec", "cat", "desc", "times", "tw", "prov", "ck", "of", "task"].forEach(function (k) { var el = g("f_" + k); if (el) v[k] = el.value.trim(); });
   var qe = g("f_qty"); if (qe) v.qn = qe.value.trim(); var qu = g("f_qunit"); if (qu) v.qunit = qu.value.trim(); var ue = g("f_unit"); if (ue && !ue.readOnly) v.unitPrice = ue.value.trim();
   var ce = g("f_cost"); if (ce) { v.costTyped = ce.dataset.typed === "1" && ce.value.trim() !== ""; v.cost = v.costTyped ? ce.value.trim() : ""; }
   var es = g("f_est"); if (es) v.est = es.checked;
   ["proofSent", "proofOk"].forEach(function (k) { var el = g("f_" + k); if (el) v[k] = el.value; });
   dlg.querySelectorAll("[data-flag]").forEach(function (b) { v[b.dataset.flag] = b.getAttribute("aria-pressed") === "true"; });
   var ppe = g("f_pp"); if (ppe) v.pp = ppe.value === "pp"; var fe = g("f_follow"); if (fe) v.follow = fe.checked;
+  ["opt", "direct"].forEach(function (k) { var el = g("f_" + k); if (el) v[k] = el.checked; }); if (g("f_how") && dlg.querySelector("[data-pctof]")) v.pctOf = Array.prototype.filter.call(dlg.querySelectorAll("[data-pctof]"), function (b) { return b.checked; }).map(function (b) { return b.dataset.pctof; });
   var orr = dlg.querySelector('input[name="optpick"]:checked'); if (dlg.querySelector('input[name="optpick"]')) d.optPick = orr ? orr.value : "";
   d.opts.forEach(function (o) { var go = function (k) { return dlg.querySelector('[data-opid="' + o.id + '"][data-opk="' + k + '"]'); }; if (!go("label")) return; o.label = go("label").value.trim(); o.price = numOrRaw(go("price").value); o.cost = go("cost").value; });
   var sp = g("f_sup"); if (sp) d.pick = sp.value;
@@ -3279,7 +3369,7 @@ function saveItem() {
   var rmv = !l && v.ck === "remove";
   if (!v.n && !rmv) return fail("Fill in: Item name.", 0);
   if (!l && !v.asked && !rmv && !v.nc) return fail("Fill in: Asked by.", 0);
-  var bad = [["price", "Client price"], ["markup", "Mark-up %"], ["cost", "Our cost"], ["unitPrice", "Unit price"], ["qn", "Quantity"]].filter(function (x) { return v[x[0]] && (num(v[x[0]]) === null || (x[0] !== "markup" && x[0] !== "cost" && num(v[x[0]]) < 0 && (l ? l.g === "signed" : false)) || (x[0] === "cost" && num(v[x[0]]) < 0)); });
+  var bad = [["price", "Client price"], ["markup", "Mark-up %"], ["cost", "Our cost"], ["unitPrice", "Unit price"], ["qn", "Quantity"]].filter(function (x) { return v[x[0]] && (num(v[x[0]]) === null || (x[0] === "qn" && num(v.qn) < 0 && !!l && l.g === "signed") || (x[0] === "cost" && num(v[x[0]]) < 0)); });
   if (bad.length) return fail(bad[0][1] + " must be a number, such as 1200.50." + (bad[0][0] === "qn" ? " Put a mixed count, such as 5 sofas, 4 tables, in the unit box." : ""), 0);
   var exs = d.extras.filter(function (x) { return x.w || x.amt !== null; });
   for (var e0 = 0; e0 < exs.length; e0++) if (typeof exs[e0].amt !== "number" || exs[e0].amt < 0) return fail("Each extra cost needs an amount of 0 or more" + (exs[e0].w ? " (" + exs[e0].w + ")" : "") + ".", 0);
@@ -3293,7 +3383,18 @@ function saveItem() {
   var locked = isLocked(l), oldPrice = l ? linePrice(l) : null, newPrice = v.price === "" ? null : num(v.price);
   if (locked && !d.fixing) newPrice = oldPrice;
   if (locked && d.fixing && !v.unlock && (newPrice !== oldPrice || (v.qn === "" ? null : num(v.qn)) !== (typeof l.qn === "number" ? l.qn : null) || factsMoved(l, v))) { return fail("Write the reason for the correction.", 0); }
+  /* the words of a line on a signed paper are part of what was signed */
+  var words = locked && canMoney() && onSigned(l) && (v.n !== l.n || (v.sec || "") !== (l.sec || ""));
+  if (words && !v.unlock) { d.fixing = true; var fp2 = document.getElementById("fixPrice"); if (fp2) fp2.hidden = false; return fail("Its name and section are on a signed paper. Write the reason for the correction.", 0); }
   if (locked && newPrice !== oldPrice && !v.unlock) { d.fixing = true; var fp = document.getElementById("fixPrice"); if (fp) fp.hidden = false; return fail("The price is locked. Write the reason for the correction, or put it back to " + cp(oldPrice, job) + ".", 0); }
+  var kb = v.nc ? "" : kindBad(l, d); if (kb) { d.more = true; var mb0 = dlg.querySelector("[data-morebox]"); if (mb0) mb0.hidden = false; return fail(kb, 0); }
+  if (locked && canMoney() && !v.unlock && (!!v.direct !== !!l.direct || (v.full === "" ? null : num(v.full)) !== (typeof l.full === "number" ? l.full : null))) { d.fixing = true; var fp1 = document.getElementById("fixPrice"); if (fp1) fp1.hidden = false; return fail("The client agreed to this line as it is. Write the reason for the correction.", 0); }
+  if (!locked && v.how === "pct") d.opts = [];
+  if (!locked && v.how === "guest") {
+    /* a line that is there keeps its number: a new one is accepted in the list of new sums */
+    if (!l || l.guestsOf !== v.guestsOf || typeof l.qn !== "number") v.qn = String(guestN(job, v.guestsOf)); v.qunit = "guests";
+    if (v.by === "price" && newPrice !== null && !d.opts.length) { var um = num(v.qn) * (v.times === "" ? 1 : num(v.times) || 1) * (v.pp ? 1 + D.settings.svcRate / 100 : 1), u1 = r2(newPrice / um); if (Math.abs(r2(u1 * um + 1e-9) - newPrice) > 0.005) return fail("Type the price for each guest, or a mark-up. This total does not divide by " + v.qn + " guests to the cent.", 0); v.by = "unit"; v.unitPrice = String(u1); }
+  }
   var fixing = !!locked && !!d.fixing && !!l, onPaper = fixing ? paperLinesOf(l) : [], fixed = fixing && (newPrice !== oldPrice || factsMoved(l, v) || (v.qn === "" ? null : num(v.qn)) !== (typeof l.qn === "number" ? l.qn : null)), unfollow = fixed && !!l.follow && newPrice !== oldPrice, fixedOn = "";
   if (fixing && newPrice === null && oldPrice !== null) return fail("Type the corrected client price.", 0);
   if (fixed && onPaper.length && ((v.qn !== "" && !(num(v.qn) > 0)) || (v.times !== "" && !(num(v.times) > 0)))) return fail("On a signed line, Quantity and Times are numbers above 0, or blank.", 0);
@@ -3301,9 +3402,9 @@ function saveItem() {
   if (swapping && !v.swapwhy) return fail("Write why the supplier changes.", 1);
   var pre = w2PreSave(d, v, l); if (pre === true) return; if (pre) return fail(pre, 0);
   if (l && v.own && !v.nc && !l.own && (invs(l).length || l.booked)) return fail(invs(l).length ? "A supplier invoice is recorded on this item, so it cannot be own staff. Delete or move the invoice first." : "A supplier is booked for this item, so it cannot be own staff. Undo the booking first.", 0);
-  var oldFrom = l ? costParts(l).from : "none"; if (v.nc) v.own = false;
+  var oldFacts = l ? yesFacts(l) : "", oldFrom = l ? costParts(l).from : "none"; if (v.nc) v.own = false;
   var oldSup = l && picked(l) ? supName(picked(l)) : "no supplier";
-  save();
+  save(); if (locked && v.unlock) CM(job).signed.forEach(function (p) { if (isVO(p) ? l.vo === p.no : (p.lines || []).some(function (x) { return x.item === l.id; })) keepCopy(job, p); });
   if (!l) {
     l = newItem(job, { n: v.n, ck: v.ck === "swap" ? "swapin" : v.ck, of: v.ck ? v.of : "" });
     if (v.ck === "swap") creditLineFor(itemById(v.of), "swapout");
@@ -3313,13 +3414,13 @@ function saveItem() {
     D.items.splice(firstDropped ? D.items.indexOf(firstDropped) : D.items.length, 0, l);
     /* the Task pick: no task yet, a new task, or an open task */
     if (v.task === "new" && !v.own) { var c = makeCard({ job: job, list: LR("do"), title: v.kind + ": " + v.n + " | " + dShort(v.needBy || jS(J(job))), due: v.needBy || jS(J(job)), asked: v.asked, owner: v.owner, starter: true, steps: itemSteps(l, v.owner, J(job).lead, true) }); l.card = c.id; }
-    else if (v.task && cardById(v.task)) { l.card = v.task; var tc = cardById(v.task); if (!v.nc && !kindTakes(tc, l, "yes")) tc.steps.push({ t: "Client says yes in writing, " + v.n, done: false, who: tc.owner, due: addDays(TODAY(), D.template.stepDays.yes), item: l.id, act: "yes" }); if (!l.own && !kindTakes(tc, l, "book")) tc.steps.push({ t: "Book in writing, " + v.n, done: false, who: tc.owner, due: addDays(TODAY(), D.template.stepDays.bookBeforeYes), item: l.id, act: "book" }); hist(l, "Linked to the task \"" + tc.title.split("|")[0].trim() + "\""); }
+    else if (v.task && cardById(v.task)) { l.card = v.task; var tc = cardById(v.task); if (!v.nc && !kindTakes(tc, l, "yes")) tc.steps.push({ t: "Client says yes in writing, " + v.n, done: false, who: tc.owner, due: addDays(TODAY(), D.template.stepDays.yes), item: l.id, act: "yes" }); if (!noSup(l) && !v.direct && !kindTakes(tc, l, "book")) tc.steps.push({ t: "Book in writing, " + v.n, done: false, who: tc.owner, due: addDays(TODAY(), D.template.stepDays.bookBeforeYes), item: l.id, act: "book" }); hist(l, "Linked to the task \"" + tc.title.split("|")[0].trim() + "\""); }
   }
   if (l.n !== v.n) hist(l, "Renamed from \"" + l.n + "\"");
   var nq = v.qn === "" ? null : num(v.qn), ntm = v.times === "" ? null : num(v.times), oq = l.qty;
   if (!(isLocked(l) && d.id !== "new" && !d.fixing)) { l.qn = nq; l.unit = v.qunit || ""; l.times = ntm; l.tw = ntm === null ? "" : v.tw || ""; l.qty = qtyText(l); if (d.id !== "new" && oq !== l.qty) hist(l, isLocked(l) ? "Quantity corrected: " + v.unlock : "Quantity changed", oq || "none", l.qty || "none"); }
   nq = typeof l.qn === "number" ? l.qn : null;
-  l.n = v.n; l.own = !!v.own; l.from = !!v.from; l.needBy = v.needBy; l.orderBy = v.orderBy; w2SaveFacts(l, v, d);
+  l.n = v.n; l.own = !!v.own; l.from = !!v.from; if (v.mkRule !== (l.mkRule || "")) { if (d.id !== "new") hist(l, "Mark-up rule changed", MKR[l.mkRule || ""], MKR[v.mkRule]); l.mkRule = v.mkRule; } l.needBy = v.needBy; l.orderBy = v.orderBy; w2SaveFacts(l, v, d);
   if (!!l.nc !== !!v.nc) { l.nc = !!v.nc; hist(l, l.nc ? "Marked as not charged to the client: it counts in our cost and margin only" : "Now charged to the client, waiting for their yes"); if (l.nc && l.st === "quoted") l.st = "confirmed"; else if (!l.nc && !l.yes && l.g !== "signed" && l.st !== "dropped") l.st = "quoted"; }
   if (!!l.est !== !!v.est) hist(l, v.est ? "Cost marked as an estimate" : "Cost marked as final");
   l.est = !!v.est; l.recheck = v.est ? v.recheck : "";
@@ -3330,10 +3431,11 @@ function saveItem() {
   var typed = v.costTyped ? num(v.cost) : null, oldTyped = l.ov === undefined ? null : l.ov;
   if (typed !== oldTyped) hist(l, typed === null ? "Typed cost cleared; the cost is worked out again" : "Cost typed by hand: " + money(typed));
   l.ov = typed;
-  w2SaveOpts(l, d);
+  w2SaveOpts(l, d); saveKind(l, v, d);
   /* the price: locked (a correction needs a reason), by option, by mark-up, by unit price, or typed */
   if (l.nc) { l.priceAuto = false; l.follow = false; l.basis = "price"; l.markup = null; l.unitPrice = null; l.price = 0; l.opts = []; l.optPick = ""; l.prov = ""; }
-  else if (locked) { if (unfollow) { l.follow = false; l.markup = null; l.basis = "price"; hist(l, "No longer follows cost: the corrected price is a fixed price"); } if (newPrice !== oldPrice) { hist(l, "Locked price corrected from " + cp(oldPrice, job) + " to " + cp(newPrice, job) + ": " + v.unlock); l.price = newPrice; if (l.approved) l.approved.price = newPrice; } l.priceAuto = false; }
+  else if (locked) { if (newPrice !== oldPrice) { fixedNow(l); hist(l, "Locked price corrected from " + cp(oldPrice, job) + " to " + cp(newPrice, job) + ": " + v.unlock); l.price = newPrice; if (l.approved) l.approved.price = newPrice; } l.priceAuto = false; }
+  else if (v.how === "pct" && isPct(l)) { l.priceAuto = false; l.markup = null; l.basis = "price"; l.price = canMoney() ? linePrice(l) : null; }
   else if (hasOpts(l)) { l.priceAuto = false; l.basis = "price"; l.markup = null; var pk0 = optOf(l); l.price = pk0 ? pk0.price : null; }
   else if (v.by === "markup" && num(v.markup) !== null) { l.priceAuto = true; l.markup = num(v.markup); l.basis = "markup"; }
   else if (v.by === "unit" && num(v.unitPrice) !== null && nq !== null) { l.priceAuto = false; l.markup = null; l.basis = "unit"; l.unitPrice = num(v.unitPrice); l.price = unitTotal(l); }
@@ -3363,7 +3465,9 @@ function saveItem() {
   if (isLocked(l) && (l.price === null || l.price === undefined)) { var tmp = Object.assign({}, l, { g: "change", st: "quoted", approved: null }); var p2 = linePrice(tmp); if (p2 !== null && p2 !== undefined) l.price = p2; }
   if (isLocked(l)) l.priceAuto = false;
   if (d.id === "new" && l.g === "signed" && !l.approved) { var sq = picked(l); l.approved = { price: canMoney() ? l.price : null, q: sq ? sq.id : "", sup: sq ? supName(sq) : "", w: sq ? (qMain(sq) || {}).w || "" : "", date: l.yes.date }; }
-  if (fixed) fixedOn = fixPaperLine(l, onPaper);
+  if (fixed) fixedOn = fixPaperLine(l, onPaper); if (locked) offMoves(l, oldPrice); if (d.id !== "new") choiceMoved(l, oldFacts);
+  if (words) paperLinesOf(l).forEach(function (o) { o.x.d = l.n; o.x.sec = l.sec || ""; hist(l, "Its words on " + o.p.no + " were corrected too"); fixedOn = o.p.no; });
+  if (locked && v.unlock) copySync(job, v.unlock, l.id);
   if (oldFrom !== "invoices") offerInvoiceCost(l);
   syncStatus(l);
   var keepOpen = l.id; lastSavedItem = l.id; itemDraft = null; closeDlg(); openLines[keepOpen] = true; state.tab = "quotes"; if (state.view !== "job") go("job", { job: l.job }); else renderAll();
@@ -3411,7 +3515,7 @@ function yesEditForm(id) {
   var f = [{ k: "how", label: "How the client said yes", value: y.how, req: true, ph: "Name, email, date and time" }, { k: "date", label: "Date of the yes", type: "date", value: y.date, req: true }, { k: "file", label: "Proof of the yes (email or screenshot)", type: "file", hint: y.file ? "Now: " + baseName(y.file) + ". Choose a file to replace it." : "" }];
   if (y.file) f.push({ k: "del", label: "Remove the proof file", type: "checkbox", value: false });
   formDlg("The client's yes: " + esc(sn(l)), "", f, "Save", function (x) {
-    save(); l.yes = { how: x.how, date: x.date, file: x.file || (x.del ? "" : y.file || "") }; hist(l, "Details of the client's yes changed: " + x.how); renderAll(); itemDlg(id); toast("Saved.");
+    save(); l.yes = { how: x.how, date: x.date, file: x.file || (x.del ? "" : y.file || "") }; if (y.after) l.yes.after = y.after; hist(l, "Details of the client's yes changed: " + x.how); renderAll(); itemDlg(id); toast("Saved.");
   });
 }
 function bookEditForm(id) {
@@ -3427,8 +3531,10 @@ function backForm(l, to, after) {
   var label = ISTEPS.filter(function (s) { return s[0] === to; })[0][1];
   if (to === "quoted" && l.nc) return "It is not charged to the client, so it needs no yes. To charge it, open the item and take the mark off.";
   if (to === "quoted" && l.g === "signed") return "It is on the signed quotation, so it cannot go back to waiting. To take it off, drop it and add a change line.";
+  if (to === "quoted" && inPaper(l)) return "It is on a signed variation order, so it cannot go back to waiting. To take it off, drop it and add a change line.";
+  var bt = to === "quoted" && takesOff(l) && l.of ? itemById(l.of) : null; if (bt && rivalHeld(bt)) return rivalHeld(bt);
   if (to === "booked" || to === "invoiced") return "Invoiced and Paid follow the supplier invoices: change them on the Invoices and payments tab.";
-  formDlg("Move " + esc(sn(l)) + " back to " + label, (to === "quoted" ? "The client's yes comes off, the price unlocks, and the linked task steps untick." + (takesOff(l) && takesBack(l) ? " " + esc(sn(itemById(l.of))) + " comes back with its price." : "") : "The booking comes off, and the linked task step unticks.") + (invs(l).length ? " Its supplier invoices stay on file." : ""), [{ k: "why", label: "Reason", req: true, ph: "Marked by mistake" }], "Move it back", function (x) {
+  formDlg("Move " + esc(sn(l)) + " back to " + label, (to === "quoted" ? "The client's yes comes off, the price unlocks, and the linked task steps untick." + esc(backSay(l)) : "The booking comes off, and the linked task step unticks.") + (invs(l).length ? " Its supplier invoices stay on file." : ""), [{ k: "why", label: "Reason", req: true, ph: "Marked by mistake" }], "Move it back", function (x) {
     save(); hist(l, "Moved back from " + ST[l.st] + " to " + label + ": " + x.why);
     if (to === "quoted") unYes(l); else unBook(l);
     syncStatus(l);
@@ -3568,16 +3674,16 @@ function pastAdd() {
     if (qty === null || qty <= 0) { toast("Type how many for: " + r.what + ".", true); return; }
     picks.push({ r: r, qty: qty });
   }
-  save();
+  save(); var mks = [];
   picks.forEach(function (pk) {
-    var r = pk.r, c = costFromLine(r.q, r.ln, pk.qty);
-    var l = newItem(s.job, { n: r.ln ? r.ln.d : qName(r.q), qn: pk.qty, unit: c.unit, times: c.times, tw: c.tw || "", basis: "markup", markup: D.settings.markup, priceAuto: true, pick: c.id, costs: [c], cat: r.s && r.s.cats[0] ? r.s.cats[0] : guessCat(r.ln ? r.ln.d : "") });
+    var r = pk.r, c = costFromLine(r.q, r.ln, pk.qty), cat = r.s && r.s.cats[0] ? r.s.cats[0] : guessCat(r.ln ? r.ln.d : ""), rule = catRule(cat), mk = houseMark(s.job, false, rule); if (mks.indexOf(mk + "%") < 0) mks.push(mk + "%");
+    var l = newItem(s.job, { n: r.ln ? r.ln.d : qName(r.q), qn: pk.qty, unit: c.unit, times: c.times, tw: c.tw || "", basis: "markup", markup: mk, priceAuto: true, pick: c.id, costs: [c], cat: cat }); if (rule) l.mkRule = rule;
     hist(l, "Added from past quotes: " + qName(r.q));
     var fd = D.items.filter(function (x) { return x.st === "dropped"; })[0];
     D.items.splice(fd ? D.items.indexOf(fd) : D.items.length, 0, l);
   });
   var job = s.job; closeDlg(); state.tab = "quotes"; if (state.view !== "job" || state.job !== job) go("job", { job: job }); else renderAll();
-  toast(picks.length + " item" + (picks.length === 1 ? "" : "s") + " added, waiting for the client's yes, each with its cost line and the usual mark-up of " + D.settings.markup + "%. None has a task yet.");
+  toast(picks.length + " item" + (picks.length === 1 ? "" : "s") + " added, waiting for the client's yes, each with its cost line" + (canMoney() ? " and a mark-up of " + mks.join(" or ") : "") + ". None has a task yet.");
 }
 /* unticking a linked step on a task asks why, then moves the item back the same way the item pop-up does */
 function untickForm(l, act, cid) {
@@ -3595,15 +3701,17 @@ function lineAction(id, act, after) {
   var l = itemById(id), q = picked(l);
   if (act === "yes") {
     if (l.st === "dropped") { toast(l.n + " is dropped. Bring it back first.", true); return; }
-    var p = linePrice(l);
+    var p = linePrice(l), io = insteadOf(l);
+    if (io && holds(io)) { toast('The client said yes to "' + io.n + '" already. Undo that yes first, or add this item as a swap.', true); return; }
+    if (rivalHeld(l)) { toast(rivalHeld(l), true); return; }
     if (hasOpts(l) && !optOf(l)) { toast("Pick the option the client chose first: open the item and mark it Picked.", true); openLines[id] = true; renderJob(); return; }
     if (p === null || p === undefined) { itemDlg(id, { focus: "price" }); err("Set the client price before the client's yes."); return; }
-    formDlg("Client said yes: " + esc(l.n), (canMoney() ? "The price locks at " + esc(cp(p, l.job)) + ". " : "") + "Its card moves to " + esc(LR("do")) + " so it gets booked." + (l.g === "change" && !l.nc && !l.cn && (!l.prov || handsBack(l)) ? " The item stays red until the client signs for it." : ""), [
+    formDlg("Client said yes: " + esc(l.n), (canMoney() ? (isPct(l) ? "The price is " + esc(cp(p, l.job)) + " now and follows its lines until the paper is signed. " : "The price locks at " + esc(cp(p, l.job)) + ". ") : "") + "Its card moves to " + esc(LR("do")) + (noSup(l) ? "." : " so it gets booked.") + (io ? " " + esc(sn(io)) + " is dropped, as this one takes its place." : "") + esc(offSay(l)) + esc(rivalSay(l)) + (l.g === "change" && !l.direct && !l.nc && !l.cn && (!l.prov || handsBack(l)) ? " The item stays red until the client signs for it." : ""), [
       { k: "how", label: "How did the client say yes?", req: true, ph: "Name, email, date and time" },
       { k: "date", label: "Date", type: "date", value: TODAY(), req: true },
       { k: "file", label: "Proof (email or screenshot)", type: "file" }], "Save: client said yes", function (v) {
-        save(); var c = markYes(l, v.how, v.date, v.file);
-        closeDlg(); openLines[id] = true; renderAll(); if (after) after(); toast(l.n + ": confirmed." + (c ? " Its task is in " + LR("do") + "." : " It has no task: make one from the item."));
+        save(); var rs = rivalSay(l), c = markYes(l, v.how, v.date, v.file);
+        closeDlg(); openLines[id] = true; renderAll(); if (after) after(); toast(l.n + ": confirmed." + (c ? " Its task is in " + LR("do") + "." : " It has no task: make one from the item.") + rs);
       });
   } else if (act === "book") {
     if (l.st === "dropped") { toast(l.n + " is dropped. Bring it back first.", true); return; }
@@ -3618,13 +3726,14 @@ function lineAction(id, act, after) {
   } else if (act === "invoice") supInvForm("new", { item: id, back: after });
   else if (act === "paid") { var v0 = invs(l).filter(invOpen)[0]; if (!v0) { toast("Every invoice on this item is paid.", true); return; } supPayForm(v0.id, "new", after); }
   else if (act === "drop") {
-    formDlg("Drop: " + esc(l.n), "It moves to Dropped and stays on the page for the record. You can bring it back." + (takesOff(l) && takesBack(l) ? " " + esc(sn(itemById(l.of))) + " comes back with its price." : ""), [{ k: "why", label: "Why", req: true, ph: "Client: not needed, email 22 Dec" }].concat(l.g === "signed" ? [{ k: "credit", label: "Also add a change line that takes it off the signed quotation", type: "checkbox", value: true, hint: "It is on the signed quotation, so it stays on the client's bill until the client agrees to a change. The change line waits for the client's yes and goes on the variation order." }] : []), "Save: drop it", function (v) {
-      save(); var shared = dropItem(l, v.why); putBack(l); if (l.g === "signed" && v.credit && !jl(l.job).some(function (z) { return z.of === l.id && takesOff(z) && z.st !== "dropped"; })) creditLineFor(l, "remove");
+    var pw = l.g === "signed" ? "quotation" : "variation order";
+    formDlg("Drop: " + esc(l.n), "It moves to Dropped and stays on the page for the record. You can bring it back." + esc(onSigned(l) ? "" : backSay(l)), [{ k: "why", label: "Why", req: true, ph: "Client: not needed, email 22 Dec" }].concat(onSigned(l) && !l.nc ? [{ k: "credit", label: "Also add a change line that takes it off the signed " + pw, type: "checkbox", value: true, hint: "It is on the signed " + pw + ", so it stays on the client's bill until the client agrees to a change. The change line waits for the client's yes and goes on the " + (l.g === "signed" ? "" : "next ") + "variation order." }] : []), "Save: drop it", function (v) {
+      save(); var shared = dropItem(l, v.why); putBack(l); if (onSigned(l) && v.credit && !takerOf(l.id)) creditLineFor(l, "remove");
       closeDlg(); renderAll(); toast(l.n + ": dropped." + (shared ? " Its card stays open for the other items on it." : ""));
     });
   } else if (act === "restore") {
     var noR = noRestore(l); if (noR) { toast(noR, true); return; }
-    save(); restoreItem(l); l.removedBy = ""; if (takesOff(l) && isYes(l)) takeOff(l);
+    save(); restoreItem(l); l.removedBy = ""; if (clearsOff(l) && isYes(l)) takeOff(l);
     openLines[id] = true; renderAll(); toast(l.n + ": brought back to " + ST[l.st] + ".");
   }
 }
@@ -3649,7 +3758,7 @@ function seenDlg() {
 }
 function rulesDlg() {
   var off = (J(state.job) || {}).ruleOff || {};
-  openDlg(head("How Needs attention is picked", "The day counts are under Settings, Rules.") + '<div class="table-wrap"><table class="a-rules"><tr><th>Rule</th><th>Shows when</th></tr>' + RULES.map(function (r, i) { return "<tr><td>" + esc(r[0]) + (off[r[0]] ? ' <span class="badge badge-muted">off for this job</span>' : "") + "</td><td>" + esc(ruleText(i)) + "</td></tr>"; }).join("") + "</table></div>");
+  openDlg(head("How Needs attention is picked", "The day counts are under Settings, Rules.") + '<div class="table-wrap"><table class="a-rules"><tr><th>Rule</th><th>Shows when</th></tr>' + RULES.map(function (r, i) { return i === ruleNo("Low margin") && (!canMoney() || houseRate("marginWarn") === null) ? "" : "<tr><td>" + esc(r[0]) + (off[r[0]] ? ' <span class="badge badge-muted">off for this job</span>' : "") + "</td><td>" + esc(ruleText(i)) + "</td></tr>"; }).join("") + "</table></div>");
 }
 
 /* ---------- people, suppliers, data, closed jobs ---------- */
@@ -3658,12 +3767,16 @@ function rulesDlg() {
 function setTabs(on) {
   return '<div class="tabs dlg-tabs c8-stabs" role="tablist">' + [["rules", "Rules"], ["lists", "Lists"], ["people", "People"], ["data", "Data file"]].map(function (t) { return '<button class="tab' + (t[0] === on ? " is-active" : "") + '" type="button" role="tab" aria-selected="' + (t[0] === on) + '" data-settab="' + t[0] + '">' + t[1] + "</button>"; }).join("") + "</div>";
 }
-var RULE_KEYS = ["companyName", "homeCur", "gstRate", "svcRate", "markup", "priceRoundTo", "quoteWarnDays", "payWarnDays", "orderWarnDays", "nearEventDays", "proofHours", "invoiceDueDays"];
+var RULE_KEYS = ["companyName", "homeCur", "gstRate", "svcRate", "markup", "markupHotel", "markupChange", "marginWarn", "priceRoundTo", "noFrom", "noFromVo", "quoteWarnDays", "payWarnDays", "orderWarnDays", "nearEventDays", "proofHours", "invoiceDueDays"];
 var RULE_PCT = { gstRate: "GST rate", svcRate: "Usual service charge", markup: "Usual mark-up" };
+/* these 3 count only once a number is saved */
+var RULE_OPT = { markupHotel: "Mark-up on hotel lines", markupChange: "Mark-up after signing", marginWarn: "Warn when a margin is under" };
+/* the last number of ours that was used outside the app: the app goes on from there */
+var RULE_NO = { noFrom: "Last quotation number", noFromVo: "Last variation order number" };
 var RULE_DAYS = { quoteWarnDays: "Days before a quote runs out", payWarnDays: "Days before a supplier invoice is due", orderWarnDays: "Days before an order-by date", nearEventDays: "Days before the event", proofHours: "Hours for a proof", invoiceDueDays: "Default invoice payment terms" };
 var setBypass = false;
 function rulesVals() { var v = {}; RULE_KEYS.forEach(function (k) { var el = document.getElementById("d_" + k); if (el) v[k] = el.value.trim(); }); return v; }
-function rulesDirty() { if (!dlg.open || !dlg.querySelector("[data-rulesform]")) return false; var v = rulesVals(); return RULE_KEYS.some(function (k) { return k in v && v[k] !== String(D.settings[k]); }); }
+function rulesDirty() { if (!dlg.open || !dlg.querySelector("[data-rulesform]")) return false; var v = rulesVals(); return RULE_KEYS.some(function (k) { return k in v && v[k] !== (D.settings[k] === undefined || D.settings[k] === null ? "" : String(D.settings[k])); }); }
 /* leaving the Rules tab with changes typed: save, discard or stay */
 function rulesGuard(next) {
   if (setBypass || !rulesDirty()) return false;
@@ -3676,12 +3789,16 @@ function saveRules() {
   var v = rulesVals(), st = D.settings, k, n;
   if (!v.companyName) return err("Fill in: Company name."), false;
   for (k in RULE_PCT) { n = num(v[k]); if (n === null || n < 0 || n > 100) return err(RULE_PCT[k] + " is a percent from 0 to 100, such as 9."), false; }
+  for (k in RULE_OPT) { n = num(v[k]); if (v[k] !== "" && (n === null || n < 0 || n > 100)) return err(RULE_OPT[k] + " is a percent from 0 to 100, or blank."), false; }
+  for (k in RULE_NO) { v[k] = v[k].replace(/^BC(Q|VO)-/i, ""); if (v[k] !== "" && !/^\d{2}00(1[0-2]|[1-9])([0-4]\d|50)$/.test(v[k])) return err(RULE_NO[k] + " is year, 00, month and a number up to 50, such as 26001204."), false; }
   for (k in RULE_DAYS) { n = num(v[k]); if (n === null || n < 0 || n !== Math.floor(n)) return err(RULE_DAYS[k] + " takes a whole number of 0 or more."), false; }
   if (v.homeCur !== st.homeCur && homeHeld()) return err("The home currency is locked: jobs, quotes or invoices are already saved in " + st.homeCur + "."), false;
   save();
   var oldGst = st.gstRate;
   st.companyName = v.companyName; st.homeCur = v.homeCur; st.priceRoundTo = num(v.priceRoundTo);
   Object.keys(RULE_PCT).concat(Object.keys(RULE_DAYS)).forEach(function (x) { st[x] = num(v[x]); });
+  Object.keys(RULE_OPT).forEach(function (x) { if (v[x] === "") delete st[x]; else st[x] = num(v[x]); });
+  Object.keys(RULE_NO).forEach(function (x) { if (v[x] === "") delete st[x]; else st[x] = v[x]; });
   err(""); renderAll(); toast("Rules saved." + (st.gstRate !== oldGst ? " Quotes and invoices already saved keep " + oldGst + "%; new ones take " + st.gstRate + "%." : "")); return true;
 }
 var LISTS = [["groups", "Types of job", "The headings of the quotes table on every job, in this order."], ["categories", "Categories", "What an item or a supplier is. Each one sits under a type of job."], ["units", "Units", "What a quantity counts."], ["currencies", "Currencies", "Every currency box picks from this list."], ["kinds", "Kinds of work", "The first words of a task title, and the steps that a card of that kind gets."], ["eventKinds", "Kinds of event", "What kind of event a job is."], ["fileKinds", "Kinds of file", "What a file or a link is."]];
@@ -3808,12 +3925,13 @@ function dataCounts(o) { return [["Jobs", Object.keys(o.jobs || {}).length], ["I
 function dataDlg(tab) {
   if (!isAdmin()) { toast("Settings are for Admins.", true); return; }
   tab = tab || "rules"; state.setTab = tab;
-  var st = D.settings, top = head("Settings") + setTabs(tab), F = function (k, label, o) { o = o || {}; return '<div class="e-rule"' + (o.unit ? ' data-u="' + o.unit + '"' : "") + ">" + fieldHtml({ k: k, label: label, value: st[k], type: o.options ? "select" : "text", options: o.options, hint: o.hint, cls: o.cls, ro: o.ro }, "d_") + "</div>"; };
+  var st = D.settings, top = head("Settings") + setTabs(tab), F = function (k, label, o) { o = o || {}; return '<div class="e-rule"' + (o.unit ? ' data-u="' + o.unit + '"' : "") + ">" + fieldHtml({ k: k, label: label, value: st[k], type: o.options ? "select" : "text", options: o.options, hint: o.hint, cls: o.cls, ro: o.ro, ph: o.ph }, "d_") + "</div>"; };
   if (tab === "rules") {
     var rounds = [[0.01, "0.01, to the cent"], [0.1, "0.10"], [1, "1.00"], [10, "10.00"]]; if (!rounds.some(function (r) { return r[0] === st.priceRoundTo; })) rounds.push([st.priceRoundTo, String(st.priceRoundTo)]);
     openDlg(top + '<div class="w1-ask" id="setAsk" role="alert" hidden><b>You changed Rules and have not saved.</b><div class="row-actions"><button class="btn btn-sm btn-primary" type="button" data-setask="save">Save</button><button class="btn btn-sm" type="button" data-setask="discard">Discard the changes</button><button class="btn btn-sm" type="button" data-setask="stay">Keep editing</button></div></div>' +
       '<div class="form e-form" data-rulesform="1">' + formPart("The company", "", F("companyName", "Company name") + F("homeCur", "Home currency", { options: optOn("currencies", st.homeCur).map(function (c) { return [c, c]; }), ro: homeHeld(), hint: homeHeld() ? "Locked: jobs, quotes or invoices are already saved in it." : "Costs, prices and margin are shown in it." })) +
-      formPart("Money", "", F("gstRate", "GST rate", { unit: "%", hint: "Saved quotes and invoices keep the rate they have." }) + F("svcRate", "Usual service charge on a ++ quote", { unit: "%" }) + F("markup", "Usual mark-up", { unit: "%", hint: "Fills the mark-up box of a new item." }) + F("priceRoundTo", "Round client prices up to", { options: rounds })) +
+      formPart("Money", "", F("gstRate", "GST rate", { unit: "%", hint: "Saved quotes and invoices keep the rate they have." }) + F("svcRate", "Usual service charge on a ++ quote", { unit: "%" }) + F("markup", "Usual mark-up", { unit: "%", hint: "Fills the mark-up box of a new item." }) + F("markupHotel", RULE_OPT.markupHotel, { unit: "%", ph: "not set" }) + F("markupChange", RULE_OPT.markupChange, { unit: "%", ph: "not set", hint: "For a new item once the job has a signed quotation." }) + F("marginWarn", RULE_OPT.marginWarn, { unit: "%", ph: "not set", hint: "Hotel lines and our own staff are left out." }) + F("priceRoundTo", "Round client prices up to", { options: rounds })) +
+      formPart("Our numbers", "The last number used before the app gives them out. Each run goes on from the highest one it finds, up to 50 a month.", F("noFrom", RULE_NO.noFrom, { ph: "26001204" }) + F("noFromVo", RULE_NO.noFromVo, { ph: "26001204" })) +
       formPart("Needs attention", "The 8 stages, the 8 checks and their day counts are the company standard. They are fixed in the app; a job\u2019s own dates are changed on the job.", F("quoteWarnDays", "Warn before a quote runs out", { unit: "days" }) + F("payWarnDays", "Warn before a supplier invoice is due", { unit: "days" }) + F("orderWarnDays", "Warn before an order-by date", { unit: "days" }) + F("nearEventDays", "Overdue work makes a job Late from", { unit: "days before the event" }) + F("proofHours", "An unanswered proof counts as approved after", { unit: "hours" })) +
       formPart("Client invoices", "", F("invoiceDueDays", "Default invoice payment terms", { unit: "days", hint: "Used when a job's payment terms give no date." })) +
       '<div class="sticky-foot"><div class="err" id="formErr"></div><div class="form-foot"><button class="btn" type="button" data-close="1">Close</button><button class="btn btn-primary" type="button" data-datasave="1">Save</button></div></div></div>');
@@ -4072,8 +4190,8 @@ function payBox(v, cid) {
 /* the item a task covers, at the top of the task: price, cost, margin, where it is */
 function itemBox(l, cid) {
   if (!canCost()) return '<div class="linkbox ib"><div class="ib-t"><span class="ib-n"><b>' + esc(l.n) + '</b><span class="badge badge-muted">' + esc(ST[l.st]) + "</span></span></div></div>";
-  var c = l.own ? 0 : lineCost(l), p = linePrice(l), hp = inHome(p, l.job), m = c !== null && hp !== null ? r2(hp - c) : null, f = function (lab, v) { return "<span><span>" + lab + "</span> " + v + "</span>"; };
-  return '<div class="linkbox ib"><div class="ib-t"><span class="ib-n"><b>' + esc(l.n) + '</b><span class="badge badge-muted">' + esc(ST[l.st]) + '</span></span><span class="ib-f">' + (canMoney() ? (l.nc ? "<span>Not charged to the client</span>" : f("Price", p === null || p === undefined ? "not set" : esc(cp(p, l.job)))) : "") + f("Cost", c === null ? "missing" : money(c)) + (canMoney() ? f("Margin", m === null ? "not known" : money(m) + (l.nc ? "" : " (" + pct(m, hp) + ")")) : "") + '</span></div><span class="w4-lk"><button class="btn btn-sm" type="button" data-item="' + l.id + '">Open the item</button><button class="x" type="button" data-iunlink="' + l.id + '" aria-label="Unlink ' + esc(sn(l)) + ' from this card" title="Unlink from this card"><i class=i-x></i></button></span></div>';
+  var c = noSup(l) ? 0 : lineCost(l), p = linePrice(l), hp = inHome(p, l.job), m = l.direct ? null : c !== null && hp !== null ? r2(hp - c) : null, f = function (lab, v) { return "<span><span>" + lab + "</span> " + v + "</span>"; };
+  return '<div class="linkbox ib"><div class="ib-t"><span class="ib-n"><b>' + esc(l.n) + '</b><span class="badge badge-muted">' + esc(ST[l.st]) + '</span></span><span class="ib-f">' + (canMoney() ? (l.nc ? "<span>Not charged to the client</span>" : f("Price", p === null || p === undefined ? "not set" : esc(cp(p, l.job)))) : "") + (l.direct ? "<span>Client pays direct</span>" : f("Cost", c === null ? "missing" : money(c))) + (canMoney() && !l.direct ? f("Margin", m === null ? "not known" : money(m) + (l.nc ? "" : " (" + pct(m, hp) + ")")) : "") + '</span></div><span class="w4-lk"><button class="btn btn-sm" type="button" data-item="' + l.id + '">Open the item</button><button class="x" type="button" data-iunlink="' + l.id + '" aria-label="Unlink ' + esc(sn(l)) + ' from this card" title="Unlink from this card"><i class=i-x></i></button></span></div>';
 }
 function reCard(id) { renderAll(); if (dlg.open && cardById(id)) openDlg(cardDetail(id)); }
 /* p: the card and the place; sid: the number of the step, which wins, as the place may have changed since the screen was drawn */
@@ -4084,23 +4202,85 @@ function qtyText(l) { return l.qn !== null && l.qn !== undefined ? String(l.qn) 
 function hist(l, text, o, n) { var e = { t: text, d: TODAY(), at: nowStamp().slice(11), who: P(state.who) }; if (o !== undefined) { e.o = o; e.n = n; } l.hist.push(e); }
 /* a price quoted "++" has the service charge put on the line total, at the rate saved on the line */
 function svcOf(l) { return l && l.pp ? (typeof l.svc === "number" ? l.svc : D.settings.svcRate) : 0; }
-function unitTotal(l) { return r2(l.unitPrice * l.qn * (typeof l.times === "number" ? l.times : 1) * (1 + svcOf(l) / 100) + 1e-9); }
+/* how many times a price, with its service charge, to the cent. The sign of both counts: 10 fewer of a discount is a plus */
+function qtySum(price, qty, times, svc) { return r2(price * qty * (typeof times === "number" ? times : 1) * (1 + (svc || 0) / 100) + 1e-9); }
+function unitTotal(l) { return qtySum(l.unitPrice, l.qn, l.times, svcOf(l)); }
 /* options for the client are rows under the item; the one picked sets the price */
 function hasOpts(l) { return !!l && (l.opts || []).length > 0; }
 function optOf(l) { return hasOpts(l) ? l.opts.filter(function (o) { return o.id === l.optPick; })[0] || null : null; }
 /* a change after signing is its own line: a new line, more or fewer of a signed line, a signed line removed, or a swap */
 var CKINDS = { "": "New line", more: "More or fewer of a signed line", remove: "Remove a signed line", swap: "Swap a signed line for something else" };
-function ckText(l) { var o = l.of && itemById(l.of), nm = o ? sn(o) : "a signed line"; return l.ck === "more" ? "more or fewer of " + nm : l.ck === "remove" ? "removes " + nm : l.ck === "swapout" ? "swap: takes off " + nm : l.ck === "swapin" ? "swap: replaces " + nm : ""; }
+function ckText(l) { var o = l.of && itemById(l.of), nm = o ? sn(o) : "a signed line"; return l.ck === "more" ? "more or fewer of " + nm : l.ck === "remove" ? "removes " + nm : l.ck === "swapout" ? "swap: takes off " + nm : l.ck === "swapin" ? "swap: replaces " + nm : l.ck === "instead" ? "instead of " + (o ? nm : "a line that is gone") : ""; }
+/* a yes to it takes another line off the page: a minus line, or a line in place of one that waits */
+function clearsOff(l) { return takesOff(l) || (!!l && l.ck === "instead"); }
+function offWords(l) { return l.ck === "instead" ? "The client chose \"" + l.n + "\" instead" : "Taken off by the change line \"" + l.n + "\""; }
+function wasOff(tg) { return /^(Taken off by the change line|The client chose ".*" instead$)/.test(String(tg.why || "")); }
 function takesOff(l) { return !!l && (l.ck === "remove" || l.ck === "swapout"); }
 /* a minus line that points at a provisional sum hands that much of the sum back; it was never in the margin */
 function handsBack(l) { if (!l || !l.prov || takesOff(l)) return false; var p = linePrice(l); return typeof p === "number" && p < 0; }
 function isCredit(l) { if (!l) return false; if (takesOff(l)) return true; var p = linePrice(l); return typeof p === "number" && p < 0; }
 function isLocked(l) { return !!l && !l.nc && (isYes(l) || l.g === "signed" || !!l.approved); }
+/* ---------- the kinds of line: a percentage of other lines, for each guest, paid by the client direct, optional, instead of another line, below its full price ---------- */
+function isPct(l) { return !!l && (l.pctOf || []).length > 0; }
+/* a supplier we do not book or pay: our own staff, or a line the client pays direct */
+function noSup(l) { return !!l && (!!l.own || !!l.direct || priceOnly(l)); }
+/* a difference in price only: its cost is on the signed line it belongs to, so there is nothing to book or pay */
+function priceOnly(l) { return !!l && l.ck === "more" && !!l.of && l.ov === 0 && typeof l.qn !== "number"; }
+/* on a signed paper that is on file: from then on its price stands still */
+function inPaper(l) { return l.g === "signed" ? !!paperOf(l.job, l.paper) : !!l.vo && CM(l.job).signed.some(function (p) { return isVO(p) && p.no === l.vo; }); }
+function onSigned(l) { return !!l && (l.g === "signed" || inPaper(l)); }
+/* where a line stands in the client price. "in": agreed. "kept": signed and dropped, and no change took it off yet. "wait": it waits for a yes. "opt": optional, in no total until the yes. "": not in it */
+function priceState(l, all) {
+  if (l.st === "dropped") return onSigned(l) && !(all || jl(l.job)).some(function (y) { return y.of === l.id && takesOff(y) && holds(y, all); }) ? "kept" : "";
+  return isYes(l) ? "in" : l.opt ? "opt" : "wait";
+}
+/* agreed, or signed and not taken off yet: from the yes until the client agrees to something else, also when we dropped it */
+function holds(l, all) { var s = priceState(l, all); return s === "in" || s === "kept"; }
+function isCounted(l) { return ["in", "kept", "wait"].indexOf(priceState(l)) >= 0; }
+/* a change that goes with another line: more or fewer of it, or what came in its place */
+function goesWith(y) { return !!y.of && (y.ck === "more" || y.ck === "swapin" || y.ck === "instead"); }
+/* what the client pays for a line, with the changes of it the client agreed to, and their changes. null: nothing of it counts.
+   skip: lines that are counted by themselves. wait: a change that waits counts too. plus: what a line would cost more, by its id */
+function billedFor(x, skip, wait, plus, seen) {
+  if (takesOff(x) || isPct(x)) return null; seen = (seen || []).concat(x.id);
+  var n = null, p = isCounted(x) ? linePrice(x) : null; if (typeof p === "number") n = p + ((plus || {})[x.id] || 0);
+  jl(x.job).forEach(function (y) { if (y.of !== x.id || !goesWith(y) || skip.indexOf(y.id) >= 0 || seen.indexOf(y.id) >= 0 || !(["in", "kept"].indexOf(priceState(y)) >= 0 || (wait && y.ck === "more" && y.st === "quoted"))) return; var v = billedFor(y, skip, wait, plus, seen); if (v !== null) n = (n || 0) + v; });
+  return n;
+}
+/* o: a line, or a draft of one, with id, pct and pctOf. The sum it counts on, or null when none of its lines has a price */
+function pctOn(o, wait, plus) { var n = null; (o.pctOf || []).forEach(function (id) { var x = itemById(id), v = x && x.id !== o.id ? billedFor(x, o.pctOf, wait, plus) : null; if (v !== null) n = r2((n || 0) + v); }); return n; }
+function pctCut(n, pct) { var x = n * pct / 100; return (x < 0 ? -1 : 1) * r2(Math.abs(x) + 1e-9); }
+function pctSum(o, wait) { var n = pctOn(o, wait); return n === null ? null : pctCut(n, o.pct); }
+/* the lines a percentage can count on: each one that counts in the client price, once. What goes with a line in the list is in the sum of that line. A line that is ticked stays in the list */
+function pctLines(job, self, on) {
+  var T = function (x) { return on.indexOf(x.id) >= 0; }, all = jl(job).filter(function (x) { return x.id !== self && (T(x) || (!x.nc && !isPct(x) && !takesOff(x) && isCounted(x))); });
+  var ls = all.filter(function (x) { return T(x) || !goesWith(x) || !(all.some(function (z) { return z.id === x.of; }) || isPct(itemById(x.of))); }), ids = ls.map(function (x) { return x.id; });
+  return ls.map(function (x) { var now = x.st === "dropped" ? jl(job).filter(function (y) { return y.of === x.id && isYes(y) && (y.ck === "instead" || y.ck === "swapin"); })[0] : null; return { id: x.id, n: x.n + (now ? ", now " + now.n : ""), p: billedFor(x, ids) }; });
+}
+/* the guest number a line follows: of 1 date of the job, or of the whole job. The number a venue has guaranteed is the least it counts */
+function guestN(job, of) { var j = J(job), d = of === "job" ? j : ((j || {}).dates || []).filter(function (x) { return x.id === of; })[0]; if (!d) return null; var n = Math.max(+d.guests || 0, of === "job" ? 0 : +d.gmin || 0); return n > 0 ? n : null; }
+function guestWord(job, of) { if (of === "job") return "all guests"; var d = ((J(job) || {}).dates || []).filter(function (x) { return x.id === of; })[0]; return d ? [dShort(d.start), d.city].filter(Boolean).join(" ") || "a date" : "a date that is gone"; }
+function insteadOf(l) { return l.ck === "instead" && l.of ? itemById(l.of) : null; }
+/* the words of a line's kind, for its tags */
+function kindWord(l) {
+  var out = [], cm = canMoney(), p = linePrice(l), o = insteadOf(l), PT = function (x) { return cp(x, l.job); }, n = (l.pctOf || []).length;
+  if (n) out.push((cm && typeof l.pct === "number" ? l.pct + "% of " : "Percentage of ") + n + " line" + (n === 1 ? "" : "s"));
+  if (l.guestsOf) out.push("For each guest" + (l.guestsOf === "job" ? "" : ", " + guestWord(l.job, l.guestsOf)));
+  if (l.ck === "instead") { var op = o ? linePrice(o) : null, df = cm && typeof p === "number" && typeof op === "number" ? r2(p - op) : null; out.push(o ? "Instead of " + sn(o) + (df === null ? "" : df === 0 ? ", same price" : ", " + PT(Math.abs(df)) + (df < 0 ? " less" : " more")) : "The line it replaces is gone"); }
+  else if (l.opt) out.push("Optional");
+  if (l.direct) out.push("Client pays direct");
+  if (cm && typeof l.full === "number" && typeof p === "number" && l.full > p) out.push((Math.abs(p) < 0.005 ? "Waived from " : "Discounted from ") + PT(l.full));
+  return out;
+}
 /* a client price is held in 1 currency for the whole job, PC(job). Our cost is held in the home currency, so a mark-up turns the cost into the job's currency first. */
 function linePrice(l) {
   if (l.nc) return 0;
   var pr = PR(l.job);
-  /* a line set to cost plus % keeps following our cost, also after the client signs */
+  /* on a signed paper the price is the signed one. Until then a line set to cost plus % follows our cost, and a percentage follows its lines */
+  if (typeof l.price === "number" && inPaper(l)) return l.price;
+  /* it takes a signed line off. While that line is on no paper, there is nothing to take off */
+  if (takesOff(l) && l.of && !onSigned(itemById(l.of))) return 0;
+  if (isPct(l) && typeof l.pct === "number") return pctSum(l);
   if (l.follow && l.markup !== null && l.markup !== undefined) { var fc = lineCost(l); if (fc !== null) return withMarkup(fc / pr, l.markup); }
   if (isLocked(l)) return l.price;
   if (hasOpts(l)) { var o = optOf(l); return o && typeof o.price === "number" ? o.price : null; }
@@ -4108,7 +4288,7 @@ function linePrice(l) {
   if (l.basis === "unit" && typeof l.unitPrice === "number" && typeof l.qn === "number") return unitTotal(l);
   return l.price;
 }
-function itemsBookedCount(k) { var ls = jl(k).filter(function (l) { return isYes(l) && !l.own && !takesOff(l) && !(isCredit(l) && !l.nc); }); return { done: ls.filter(function (l) { return !!l.booked; }).length, all: ls.length }; }
+function itemsBookedCount(k) { var ls = jl(k).filter(function (l) { return isYes(l) && !noSup(l) && !takesOff(l) && !(isCredit(l) && !l.nc); }); return { done: ls.filter(function (l) { return !!l.booked; }).length, all: ls.length }; }
 /* a check marked "not needed on this job" is greyed and left out of every count */
 function liveChecks(j) { return j.checks.filter(function (c) { return !ckOff(j, c); }); }
 function depCheck(k) { return J(k).checks.filter(function (c) { return c.role === "deposit" && !ckOff(J(k), c); })[0] || null; }
@@ -4127,14 +4307,13 @@ function isVO(p) { return !!p && p.kind === "vo"; }
 function paperOf(job, id) { return CM(job).signed.filter(function (s) { return s.id === id; })[0] || null; }
 function plTotal(x) {
   if (typeof x.price !== "number") return null;
-  var q = typeof x.qty === "number" ? x.qty : 1, tm = typeof x.times === "number" ? x.times : 1, sv = x.pp ? (typeof x.svc === "number" ? x.svc : D.settings.svcRate) : 0;
-  return r2(q * tm * x.price * (1 + sv / 100) + 1e-9);
+  return qtySum(x.price, typeof x.qty === "number" ? x.qty : 1, x.times, svcOf(x));
 }
 function voItems(job, p) { return jl(job).filter(function (l) { return l.vo && l.vo === p.no; }); }
 function paperAmt(job, p) {
   if (isVO(p)) return r2(sum(voItems(job, p), function (l) { return linePrice(l) || 0; }));
   if (!p.lines || !p.lines.length) return p.amt || 0;
-  return r2(sum(p.lines, function (x) { if (x.kind === "opt") return 0; var it = x.kind === "line" && x.item ? itemById(x.item) : null; return it && it.follow ? (linePrice(it) || 0) : (x.amt || 0); }));
+  return r2(sum(p.lines, function (x) { if (x.kind === "opt") return 0; return x.amt || 0; }));
 }
 /* a provisional sum is a line on the signed quotation: set aside, drawn by confirmed items, waiting on items not yet confirmed, and what is left */
 function provSums(job) {
@@ -4142,7 +4321,7 @@ function provSums(job) {
   CM(job).signed.forEach(function (p) {
     (p.lines || []).forEach(function (x) {
       if (x.kind !== "prov") return;
-      var on = jl(job).filter(function (l) { return l.prov === x.id && l.st !== "dropped"; }), ls = on.filter(function (l) { return !handsBack(l); }), back = r2(-sum(on.filter(function (l) { return handsBack(l) && isYes(l); }), linePrice));
+      var on = jl(job).filter(function (l) { return l.prov === x.id && (l.st !== "dropped" || handsBack(l)) && priceState(l) !== "opt"; }), ls = on.filter(function (l) { return !handsBack(l); }), back = r2(-sum(on.filter(function (l) { return handsBack(l) && ["in", "kept"].indexOf(priceState(l)) >= 0; }), linePrice));
       var drawn = r2(sum(ls.filter(isYes), function (l) { return linePrice(l) || 0; })), wait = r2(sum(ls.filter(function (l) { return !isYes(l); }), function (l) { return linePrice(l) || 0; }));
       out.push({ id: x.id, paper: p.id, no: p.no, d: x.d, amt: x.amt || 0, drawn: drawn, wait: wait, back: back, left: r2((x.amt || 0) - drawn - wait - back), n: ls.length });
     });
@@ -4158,7 +4337,7 @@ function newItem(job, o) {
 }
 /* the change line that takes a signed line off the client price: a minus line waiting for the client's yes */
 function creditLineFor(l, kind) {
-  var p = linePrice(l) || 0, c = newItem(l.job, { n: (kind === "swapout" ? "Swap out: " : "Remove: ") + l.n, sec: l.sec, cat: l.cat, qn: typeof l.qn === "number" ? -l.qn : null, unit: typeof l.qn === "number" ? l.unit : "", times: l.times, ck: kind || "remove", of: l.id, price: p ? -p : 0, basis: "price" });
+  var p = linePrice(l) || 0, c = newItem(l.job, { n: (kind === "swapout" ? "Swap out: " : "Remove: ") + l.n, sec: l.sec, cat: l.cat, qn: typeof l.qn === "number" ? -l.qn : null, unit: typeof l.qn === "number" ? l.unit : "", times: l.times, ck: kind || "remove", of: l.id, price: p ? -p : 0, basis: "price" }); if (l.direct) c.direct = true;
   hist(c, "Added as a change line: takes " + l.n + " off the client price"); D.items.push(c); return c;
 }
 
@@ -4167,12 +4346,17 @@ function creditLineFor(l, kind) {
    Our cost and every price that a margin is worked out from (costYes, priceYesCosted, ownP, ...Costed) are in the home currency. */
 function totals(job) {
   job = job === undefined ? state.job : job;
-  var t = { fixed: 0, allowYes: 0, allowWait: 0, extraYes: 0, extraWait: 0, costYes: 0, priceYesCosted: 0, costNoPrice: 0, ownP: 0, missingYes: 0, missing: 0, extraWaitC: 0, extraWaitCosted: 0, allowWaitC: 0, allowWaitCosted: 0, voYes: 0, costRecheck: 0, unusedDropped: 0, paid: 0, toPay: 0, booked: 0, notBooked: 0 };
+  var t = { fixed: 0, allowYes: 0, allowWait: 0, extraYes: 0, extraWait: 0, costYes: 0, priceYesCosted: 0, costNoPrice: 0, ownP: 0, missingYes: 0, missing: 0, extraWaitC: 0, extraWaitCosted: 0, allowWaitC: 0, allowWaitCosted: 0, voYes: 0, costRecheck: 0, unusedDropped: 0, direct: 0, directPap: 0, optWait: 0, paid: 0, toPay: 0, booked: 0, notBooked: 0 };
   var all = jl(job);
   all.forEach(function (l) {
-    var c = lineCost(l), p = linePrice(l) || 0, hp = inHome(p, job), cr = isCredit(l);
+    var c = lineCost(l), p = linePrice(l) || 0, hp = inHome(p, job), cr = isCredit(l), at = priceState(l, all);
+    /* the client pays the supplier: it is on the paper, and in none of our sums */
+    if (l.direct) { if (l.g !== "signed" && (isYes(l) || (l.st === "dropped" && inPaper(l)))) { t.direct += p; if (inPaper(l)) t.directPap += p; } return; }
+    /* an optional line counts once the client says yes to it */
+    if (at === "opt") { t.optWait += p; if (!l.own && !cr && c === null) t.missing++; return; }
     /* a signed line that was dropped stays in the client price until a change line takes it off */
-    if (l.st === "dropped") { if (l.g === "signed" && !all.some(function (x) { return x.of === l.id && takesOff(x) && isYes(x); })) t.unusedDropped += p; return; }
+    if (l.st === "dropped" && l.g !== "signed" && inPaper(l) && !l.nc) t.voYes += p;
+    if (l.st === "dropped") { if (at === "kept" && !takesOff(l)) t.unusedDropped += p; return; }
     if (l.g === "signed") t.fixed += p;
     else if (l.prov && !handsBack(l)) { if (isYes(l)) t.allowYes += p; else { t.allowWait += p; if (c !== null) { t.allowWaitC += c; t.allowWaitCosted += hp; } } }
     else { if (isYes(l)) { if (l.vo) t.voYes += p; else t.extraYes += p; } else { t.extraWait += p; if (l.own || c !== null) { t.extraWaitC += l.own ? 0 : c; t.extraWaitCosted += hp; } } }
@@ -4190,12 +4374,14 @@ function totals(job) {
   t.costPriced = r2(t.costYes - t.costNoPrice); t.margin = r2(t.priceYesCosted - t.costPriced); t.supP = r2(t.priceYesCosted - t.ownP); t.supM = r2(t.supP - t.costPriced);
   t.sums = provSums(job);
   t.signed = r2(sum(CM(job).signed.filter(function (p) { return !isVO(p); }), function (p) { return paperAmt(job, p); }));
+  var dq = sum(CM(job).signed, function (p) { return isVO(p) ? 0 : sum(p.lines || [], function (x) { var it = x.kind === "line" && x.item ? itemById(x.item) : null; return it && it.direct ? x.amt || 0 : 0; }); });
+  t.direct = r2(t.direct + dq); t.directPap = r2(t.directPap + dq);
   t.allow = r2(sum(t.sums, function (s) { return s.amt; }));
-  t.budget = r2(t.signed + t.extraYes + t.voYes);
+  t.budget = r2(t.signed - dq + t.extraYes + t.voYes);
   t.allowBack = r2(sum(t.sums, function (s) { return s.back; })); t.allowLeft = r2(t.allow - t.allowYes - t.allowWait - t.allowBack);
   t.allowOver = r2(sum(t.sums, function (s) { return s.left < -0.005 ? -s.left : 0; }));
   t.barWait = r2(sum(t.sums, function (s) { return Math.min(s.wait, Math.max(0, s.amt - s.drawn - s.back)); }));
-  t.left = r2(sum(t.sums, function (s) { return Math.max(0, s.left); }) + t.unusedDropped);
+  t.left = r2(sum(t.sums, function (s) { return Math.max(0, s.left); }) + Math.max(0, t.unusedDropped));
   t.used = r2(t.budget - t.left - t.barWait);
   t.signedGap = 0;
   return t;
@@ -4294,14 +4480,15 @@ function renderJobs() {
 }
 
 /* ---------- the job page: header, stage and checks ---------- */
-function jobCanDelete(k) { var cm = CM(k); return !cm.signed.length && !jl(k).length && !cm.invoices.some(function (v) { return !v.planned || v.rec.length; }); }
+function jobCanDelete(k) { var cm = CM(k); return !cm.signed.length && !copiesOf(k).length && !jl(k).length && !cm.invoices.some(function (v) { return !v.planned || v.rec.length; }); }
+function dateGuests(d) { return (hasN(d.guests) ? " &middot; " + d.guests + " guests" : "") + (hasN(d.gmin) ? " &middot; " + d.gmin + " guaranteed" : ""); }
 function jobHeadHtml(k) {
   var j = J(k), st = jobStatus(k), cn = jobCount(j), cl = clientName(k), ct = j.contact || {};
   var team = (j.team || []).filter(function (p) { return D.people[p] && p !== j.lead; });
   var facts = [cl ? esc(cl) : '<span class="miss">no client picked</span>', j.kind ? esc(j.kind) : "", typeof j.guests === "number" ? j.guests + " guests" : ""].filter(Boolean).join(" &middot; ");
   var who = [["user", ct.name, "Client contact"], ["mail", ct.email, "Contact email"], ["phone", ct.phone, "Contact phone"]].filter(function (x) { return x[1]; }).map(function (x) { return '<span title="' + x[2] + '"><i class=i-' + x[0] + "></i>" + (x[0] === "user" ? "Contact " : "") + esc(x[1]) + "</span>"; }).join("");
   var rows = (j.dates || []).filter(function (d) { return d.start; }), d1 = rows.length === 1 ? rows[0] : null;
-  var when = d1 ? [d1.venue, d1.city].filter(Boolean).map(esc).join(", ") : rows.length ? '<span class="w2-drs">' + rows.map(function (d) { var over = (d.end || d.start) < TODAY(); return '<span class="w2-dr' + (over ? " over" : "") + (cn.row === d ? " next" : "") + '">' + esc(dSpan(d.start, d.end)) + (d.city ? " &middot; " + esc(d.city) : "") + (d.venue ? " &middot; " + esc(d.venue) : "") + (over ? " (over)" : "") + "</span>"; }).join("") + "</span>" : "";
+  var when = d1 ? [d1.venue, d1.city].filter(Boolean).map(esc).join(", ") + (dateGuests(d1).replace(d1.venue || d1.city ? "" : " &middot; ", "")) : rows.length ? '<span class="w2-drs">' + rows.map(function (d) { var over = (d.end || d.start) < TODAY(); return '<span class="w2-dr' + (over ? " over" : "") + (cn.row === d ? " next" : "") + '">' + esc(dSpan(d.start, d.end)) + (d.city ? " &middot; " + esc(d.city) : "") + (d.venue ? " &middot; " + esc(d.venue) : "") + dateGuests(d) + (over ? " (over)" : "") + "</span>"; }).join("") + "</span>" : "";
   var bill = [isForeign(j.cur) ? (j.rate > 0 ? esc(j.cur) + " 1 = " + esc(HC()) + " " + j.rate : '<span class="miss">no rate yet</span>') : "", isForeign(j.cur) && !isForeign(PC(k)) ? "quotation in " + esc(HC()) : "", j.gstRate === null || j.gstRate === undefined ? "no GST" : "GST\u00a0" + j.gstRate + "%"].filter(Boolean).join(" &middot; ");
   var menu = state.jobMenu ? '<span class="w1-pmenu" role="menu"><button class="w1-mi" type="button" role="menuitem" data-act="editdates"><i class=i-cal></i>Edit dates</button><button class="w1-mi" type="button" role="menuitem" data-act="joblog"><i class=i-log></i>Change log</button><button class="w1-mi" type="button" role="menuitem" data-act="closejob"><i class=i-archive></i>Close job</button>' +
     (jobCanDelete(k) ? '<button class="w1-mi bad-text" type="button" role="menuitem" data-act="deljob"><i class=i-trash></i>Delete job</button>' : '<span class="small w2-mnote">A job with a paper, an item or a money record cannot be deleted.</span>') + "</span>" : "";
@@ -4329,7 +4516,7 @@ function renderJob() {
   document.getElementById("jobAlarm").innerHTML = alarmHtml(job); document.getElementById("jobHead").innerHTML = jobHeadHtml(job);
   var nPap = CM().signed.length, nProv = t.sums.length, cnOff = r2(-sum(jl(job).filter(function (l) { return l.cn && isYes(l); }), function (l) { return linePrice(l) || 0; }));
   document.getElementById("kpis").innerHTML =
-    (!canMoney() ? "" : kpi("price", "Client price", C(t.budget), [isForeign(PC(job)) && t.budget ? ["In " + esc(HC()) + " at " + PR(job), money(inHome(t.budget, job))] : null, nPap ? ["Signed papers", nPap] : null, t.extraYes ? ["Changes not on a paper", C(t.extraYes)] : null, cnOff ? ["Credit notes", C(-cnOff)] : null, nProv ? ["Provisional sum" + (nProv === 1 ? "" : "s"), C(t.allow), "Set aside inside the client price"] : null, nProv && (drawn || !t.allowBack) ? ["Already drawn", C(drawn)] : null, t.allowBack ? ["Handed back", C(t.allowBack), "Taken off by a variation order"] : null].filter(Boolean), !nPap ? [noPaper(job).length ? "bad" : "warn", "No signed quotation"] : noPaper(job).length ? ["bad", "Needs a variation order"] : null)) +
+    (!canMoney() ? "" : kpi("price", "Client price", C(t.budget), [isForeign(PC(job)) && t.budget ? ["In " + esc(HC()) + " at " + PR(job), money(inHome(t.budget, job))] : null, nPap ? ["Signed papers", nPap] : null, t.extraYes ? ["Changes not on a paper", C(t.extraYes)] : null, cnOff ? ["Credit notes", C(-cnOff)] : null, nProv ? ["Provisional sum" + (nProv === 1 ? "" : "s"), C(t.allow), "Set aside inside the client price"] : null, nProv && (drawn || !t.allowBack) ? ["Already drawn", C(drawn)] : null, t.allowBack ? ["Handed back", C(t.allowBack), "Taken off by a variation order"] : null, Math.abs(t.direct) > 0.005 ? ["Client pays direct", C(t.direct), "On the paper, and not in our price"] : null].filter(Boolean), !nPap ? [noPaper(job).length ? "bad" : "warn", "No signed quotation"] : noPaper(job).length ? ["bad", "Needs a variation order"] : null)) +
     kpi("cost", "Our cost", money(t.costYes), [["Paid", t.paid], ["Invoiced, not paid", t.toPay], ["Not invoiced yet", r2(t.booked + t.notBooked)]].filter(function (x) { return x[1]; }).map(function (x) { return [x[0], money(x[1])]; }), t.missingYes ? ["bad", t.missingYes + " item" + (t.missingYes === 1 ? "" : "s") + " with no cost", "Confirmed by the client, no cost typed yet"] : null) +
     (!canMoney() ? "" : kpi("margin", "Margin", (t.priceYesCosted || m ? money(m) : '<span class="kpi-none">No cost yet</span>') + (t.priceYesCosted ? ' <span class="kpi-pct">' + pct(m, t.priceYesCosted) + "</span>" : ""), [t.priceYesCosted ? ["Costed items", money(t.priceYesCosted), "The client price of confirmed items that have a cost"] : null, t.ownP ? ["Supplier lines (" + pct(t.supM, t.supP) + ")", money(t.supM), "The margin on supplier lines alone"] : null].filter(Boolean), t.costRecheck ? ["warn", money(t.costRecheck) + " is an estimate", "That much of the cost is not final"] : null)) +
     (!canMoney() ? "" : kpi("money", 'Money in' + (mi.landed ? '<span class="kpi-w">, with GST</span>' : ""), money(mi.landed), mt.l, mt.t));
@@ -4393,17 +4580,24 @@ function shortTaken(s, skip) { s = String(s || "").trim().toLowerCase(); return 
 /* the short name fills from the client's name, and stays open to change */
 function shortFrom(name, skip, year) { var w = String(name || "").split(/[:,(]/)[0].trim().split(/\s+/); if (!w[0]) return ""; var s = w[0]; if (shortTaken(s, skip) && w[1]) s = w[0] + " " + w[1]; if (shortTaken(s, skip) && year) s = w[0] + " " + year; return s; }
 function dateRowsHtml(rows, pre) {
+  /* the guest numbers stay out of sight until a person asks for them, or 1 is there */
+  var gs = rows.gs || rows.some(function (d) { return hasN(d.guests) || hasN(d.gmin); });
   return '<div class="w2-drows">' + rows.map(function (d, i) {
-    var I = function (k, label, val, type) { return '<div class="field"><label for="' + pre + k + i + '">' + label + '</label><input class="inp" id="' + pre + k + i + '" data-dr="' + k + '" data-dri="' + i + '" type="' + (type || "text") + '" value="' + esc(val || "") + '"></div>'; };
+    var I = function (k, label, val, type, more) { return '<div class="field"><label for="' + pre + k + i + '">' + label + '</label><input class="inp" id="' + pre + k + i + '" data-dr="' + k + '" data-dri="' + i + '" type="' + (type || "text") + '" value="' + esc(val === 0 ? "0" : val || "") + '"' + (more || "") + "></div>"; };
     return '<div class="w2-drow">' + I("start", "First day" + (rows.length > 1 ? ", row " + (i + 1) : "") + " *", d.start, "date") + I("end", "Last day", d.end, "date") + I("city", "City", d.city) + I("venue", "Venue", d.venue) +
+      (gs ? I("guests", "Guests", d.guests, "", ' inputmode="numeric"') + I("gmin", "Guaranteed to the venue", d.gmin, "", ' inputmode="numeric" placeholder="if any"') : "") +
       '<button class="x" type="button" data-drdel="' + i + '" aria-label="Remove date row ' + (i + 1) + '" title="Remove this date row"' + (rows.length > 1 ? "" : " disabled") + "><i class=i-x></i></button></div>";
-  }).join("") + '</div><div class="k-row"><button class="btn btn-sm" type="button" data-dradd="1"><i class=i-plus></i>Add another date</button>' + itip("A roadshow is 1 job: add a row for each city or night.") + "</div>";
+  }).join("") + '</div><div class="k-row"><button class="btn btn-sm" type="button" data-dradd="1"><i class=i-plus></i>Add another date</button>' + itip("A roadshow is 1 job: add a row for each city or night.") + (gs ? "" : '<button class="crumb small" type="button" data-drguests="1">Guests for each date</button>') + "</div>";
 }
-function readDateRows(rows) { rows.forEach(function (d, i) { ["start", "end", "city", "venue"].forEach(function (k) { var el = dlg.querySelector('[data-dr="' + k + '"][data-dri="' + i + '"]'); if (el) d[k] = el.value.trim(); }); }); }
+function hasN(x) { return x !== undefined && x !== null && x !== ""; }
+function readDateRows(rows) { rows.forEach(function (d, i) { ["start", "end", "city", "venue", "guests", "gmin"].forEach(function (k) { var el = dlg.querySelector('[data-dr="' + k + '"][data-dri="' + i + '"]'), g = k === "guests" || k === "gmin"; if (el && !(g && el.value.trim() === (hasN(d[k]) ? String(d[k]) : ""))) d[k] = el.value.trim(); }); }); }
 function dateRowsErr(rows) {
+  for (var g = 0; g < rows.length; g++) for (var x = 0; x < 2; x++) { var v = rows[g][["guests", "gmin"][x]], n0 = hasN(v) ? num(v) : 0; if (n0 === null || n0 < 0 || n0 !== Math.floor(n0)) return ["Guests", "Guaranteed to the venue"][x] + " takes a whole number, such as 250" + (rows.length > 1 ? " (date row " + (g + 1) + ")" : "") + "."; }
   for (var i = 0; i < rows.length; i++) { var d = rows[i], n = rows.length > 1 ? " (date row " + (i + 1) + ")" : ""; if (!d.start) return "Fill in: First day" + n + "."; if (!d.end) d.end = d.start; if (d.end < d.start) return "The last day cannot be before the first" + n + "."; }
   return "";
 }
+/* a date row as it is saved. A guest number that nobody typed leaves no trace on the record */
+function dateRow(r) { var o = Object.assign({}, r, { id: r.id || nid("dr"), end: r.end || r.start }); ["guests", "gmin"].forEach(function (k) { if (k in o) o[k] = hasN(o[k]) ? num(o[k]) : null; }); return o; }
 function jobForm(k, focus) {
   var isNew = !k, j = k ? J(k) : null, d0 = addDays(TODAY(), 30), ct = j ? j.contact || {} : {};
   jobDraft = { k: k || "", isNew: isNew, shortTyped: !isNew, okPast: false, okWon: false,
@@ -4471,12 +4665,12 @@ function saveJob() {
   save();
   var client = v.client;
   if (client === "@new") { var same = Object.keys(D.clients).filter(function (c) { return D.clients[c].name.toLowerCase() === v.newClient.toLowerCase(); })[0]; client = same || nid("cl"); if (!same) D.clients[client] = { name: v.newClient, note: "" }; }
-  var key = k || nid("j"), dates = d.dates.map(function (r) { return Object.assign({}, r, { id: r.id || nid("dr"), end: r.end || r.start }); });
+  var key = k || nid("j"), dates = d.dates.map(dateRow);
   if (isNew) {
     D.jobs[key] = { real: true, stage: 0, stageLog: [], log: [], seen: {}, archived: false, closed: null, dates: [], terms: [], stages: [], checks: [] }; D.clientMoney[key] = { signed: [], invoices: [] }; D.warnings[key] = []; D.files[key] = []; D.notes[key] = [];
     w4Fill();
   }
-  var o = D.jobs[key], old = { won: o.won, dates: clone(o.dates || []) }, blank = 0;
+  var o = D.jobs[key], old = { won: o.won, dates: clone(o.dates || []), guests: o.guests }, blank = 0;
   Object.assign(o, { name: v.name, short: v.short, client: client, contact: { name: v.cname, email: v.cemail, phone: v.cphone }, kind: v.kind, guests: g, dates: dates, won: v.won, lead: v.lead, team: v.team.filter(function (p) { return p !== v.lead; }), colour: v.colour || nextColour(), cur: v.cur, priceCur: fx && v.pcur === "home" ? "home" : "", rate: rate, rateDate: fx ? v.rateDate || TODAY() : "", gstRate: gst, note: v.note, real: !v.training });
   if (isNew) {
     o.stages = D.template.stages.map(function (s) { var due = stdDue(o, s.rule); if (s.rule && !due) blank++; return { t: s.t, due: due }; });
@@ -4490,12 +4684,13 @@ function saveJob() {
     o.checks.forEach(function (c) { var tr = D.template.checks.filter(function (x) { return x.t === c.t; })[0]; if (!c.added) c.due = redate(c.due, tr && tr.rule); });
     if (moved) jlog(o, "Win or event dates changed; dates still on the standard moved with them");
   }
+  var newG = !isNew && guestLog(o, old);
   jobDraft = null; closeDlg();
   if (isNew) {
     go("job", { job: key, tab: "quotes" });
     if (canMoney()) signedForm("new", { no: v.qno, date: v.qdate, file: v.qfile });
     toast("Job added." + (blank ? " " + blank + " standard date" + (blank === 1 ? " falls" : "s fall") + " on or before the day it was won, so " + (blank === 1 ? "it is" : "they are") + " left blank. Fill them under Edit dates if needed." : "") + (canMoney() ? " Now add its signed quotation, or close this and do it later." : ""));
-  } else { renderAll(); toast("Job saved."); }
+  } else { renderAll(); toast("Job saved." + (newG ? guestAsk(key) : "")); }
 }
 /* Edit dates: the event's date rows, then 1 row for each stage and each check */
 function datesDlg(k) { var j = J(k || state.job); datesDraft = { k: k || state.job, dates: clone(j.dates || []), stages: j.stages.map(function (s) { return s.due; }), checks: j.checks.map(function (c) { return c.due; }) }; renderDatesDlg(); datesDraft.snap = JSON.stringify([datesDraft.dates, datesDraft.stages, datesDraft.checks]); }
@@ -4514,11 +4709,12 @@ function readDatesDraft() { var d = datesDraft; if (!d || !dlg.querySelector("[d
 function saveDates() {
   readDatesDraft(); var d = datesDraft, j = J(d.k), de = dateRowsErr(d.dates); if (de) return err(de);
   save(); var n = 0;
-  var oldWhen = jWhen(j); j.dates = d.dates.map(function (r) { return Object.assign({}, r, { id: r.id || nid("dr"), end: r.end || r.start }); });
+  var oldWhen = jWhen(j), old = { dates: clone(j.dates || []), guests: j.guests }; j.dates = d.dates.map(dateRow);
   if (jWhen(j) !== oldWhen) { jlog(j, "Event dates changed from " + oldWhen + " to " + jWhen(j)); n++; }
   j.stages.forEach(function (s, i) { if ((s.due || "") !== (d.stages[i] || "")) { jlog(j, "Stage \"" + s.t + "\": date changed from " + (dShort(s.due) || "none") + " to " + (dShort(d.stages[i]) || "none")); s.due = d.stages[i] || ""; n++; } });
   j.checks.forEach(function (c, i) { if ((c.due || "") !== (d.checks[i] || "")) { jlog(j, "Check \"" + c.t + "\": due date changed from " + (dShort(c.due) || "none") + " to " + (dShort(d.checks[i]) || "none")); c.due = d.checks[i] || ""; n++; } });
-  datesDraft = null; closeDlg(); renderAll(); toast(n ? "Dates saved: " + n + " change" + (n === 1 ? "" : "s") + ", written to the Change log." : "Nothing changed.");
+  var newG = guestLog(j, old); n += newG;
+  datesDraft = null; closeDlg(); renderAll(); toast(n ? "Dates saved: " + n + " change" + (n === 1 ? "" : "s") + ", written to the Change log." + (newG ? guestAsk(d.k) : "") : "Nothing changed.");
 }
 /* closing a job asks how it ended, and says what is still open */
 function closeJobForm(k) {
@@ -4540,7 +4736,7 @@ function deleteJobForm(k) {
   if ((D.files[k] || []).some(lockFile) || D.cards.some(function (c) { return c.job === k && c.files.some(lockFile); })) { toast("This job holds a client paper, so a person with the client price tick deletes it.", true); return; }
   formDlg("Delete job " + jobLabel(k), "For a job added by mistake. It goes for good, with its cards, files and notes. Type the short name to confirm.", [{ k: "short", label: 'Type "' + j.short + '"', req: true }], "Delete the job", function (v) {
     if (v.short.toLowerCase() !== String(j.short).toLowerCase()) return "That is not the short name. Type " + j.short + ".";
-    save(); delete D.jobs[k]; delete D.clientMoney[k]; delete D.warnings[k]; delete D.files[k]; delete D.notes[k];
+    save(); delete D.jobs[k]; delete D.clientMoney[k]; delete D.warnings[k]; delete D.files[k]; delete D.notes[k]; if (D.copies) delete D.copies[k];
     D.cards = D.cards.filter(function (c) { return c.job !== k; }); D.quotes.forEach(function (q) { if (q.job === k) q.job = ""; });
     closeDlg(); state.job = liveJobs()[0]; go("jobs"); toast("Job deleted.");
   });
@@ -4710,10 +4906,10 @@ function canPut(l) { return l.g === "change" && isYes(l) && !l.nc && !l.cn && !p
 function canQuo(l) { return canPut(l) && !handsBack(l); }
 /* unknown = this page cannot tell if the provisional sum still covers it. paper = on a signed paper. none = the client said yes and nothing is signed. wait = no yes yet. free = nothing to sign for */
 function papState(l) {
-  if (papOf(l)) return "paper"; if (l.nc || l.cn) return "free"; if (l.st === "dropped") return "gone"; if (!isYes(l)) return "wait"; if (l.g === "change" && sumLeft(l) === null) return "unknown";
+  if (papOf(l)) return "paper"; if (l.nc || l.cn || (l.direct && isYes(l))) return "free"; if (l.st === "dropped") return "gone"; if (!isYes(l)) return "wait"; if (l.g === "change" && sumLeft(l) === null) return "unknown";
   return isBare(l) ? "none" : "free";
 }
-function isBare(l) { var p = linePrice(l); return l.g === "change" && !l.cn && isYes(l) && (!l.prov || handsBack(l) || overSum(l)) && !papOf(l) && !l.nc && (p === null || p === undefined || Math.abs(p) > 0.005); }
+function isBare(l) { var p = linePrice(l); return l.g === "change" && !l.cn && !l.direct && isYes(l) && (!l.prov || handsBack(l) || overSum(l)) && !papOf(l) && !l.nc && (p === null || p === undefined || Math.abs(p) > 0.005); }
 function hasQuo(k) { return CM(k).signed.some(function (p) { return !isVO(p); }); }
 function yesAgo(l) { var d = l.yes && l.yes.date ? days(l.yes.date, TODAY()) : null; return d === null ? "" : d <= 0 ? "today" : d + " day" + (d === 1 ? "" : "s"); }
 function papCell(l) {
@@ -4726,7 +4922,7 @@ function papCell(l) {
     h = '<span class="p-tag none"><i class=i-warn></i>Nothing signed</span><span class="small bad-text">' + (out ? esc(out.no) + " sent " + dShort(out.date) : "Yes " + (l.yes && l.yes.date ? dShort(l.yes.date) + ", " + yesAgo(l) : "with no date")) + "</span>" + (cm ? '<button class="crumb small" type="button" data-signed="' + (hasQuo(l.job) ? "vo" : "new") + '" data-for="' + l.id + '">Add the signed ' + (hasQuo(l.job) ? "VO" : "quotation") + "</button>" : "");
   } else if (s === "wait") h = '<span class="p-tag wait">Waiting for yes</span>';
   else if (s === "unknown") h = '<span class="p-tag wait">Not known</span><span class="small">if a signed paper covers it</span>';
-  else if (s === "free") h = '<span class="p-tag free">' + (l.cn ? "Credit note" : l.nc ? "Not charged" : "No charge") + "</span>";
+  else if (s === "free") h = '<span class="p-tag free">' + (l.cn ? "Credit note" : l.nc ? "Not charged" : l.direct ? "Client pays direct" : "No charge") + "</span>";
   return '<span class="c-pap">' + h + "</span>";
 }
 /* the chips above the table are the colour key and the filter in 1 */
@@ -4769,17 +4965,19 @@ function showLine(l) { state.qf = null; var f = state.foldGrp || (state.foldGrp 
 function voSentForm() {
   var k = state.job, ls = noPaper(k).filter(function (l) { return !l.voOut; }); if (!canMoney() || !ls.length) return;
   formDlg("Variation order sent to the client", "The red bar stays until the client signs. From now on it says which paper to chase.", [{ k: "no", label: "Number", req: true, ph: "As printed on the paper", grp: "a" }, { k: "date", label: "Sent on", type: "date", value: TODAY(), req: true, grp: "a" },
-    { k: "ids", label: "Items on it", type: "checks", options: ls.map(function (l) { return [l.id, l.n, true, cp(linePrice(l) || 0, k)]; }) }], "Save", function (v) {
+    { k: "vofile", label: "Sent file", type: "file" }, { k: "ids", label: "Items on it", type: "checks", options: ls.map(function (l) { return [l.id, l.n, true, cp(linePrice(l) || 0, k)]; }) }], "Save", function (v) {
       if (v.date > TODAY()) return "Sent on cannot be after today.";
-      if (!v.ids.length) return "Tick at least 1 item.";
-      save(); v.ids.forEach(function (id) { var l = itemById(id); l.voOut = { no: v.no, date: v.date }; hist(l, "Sent to the client on variation order " + v.no + ", not signed yet"); });
+      if (!v.ids.length) return "Tick at least 1 item."; var used = noUsed(k, v.no, true); if (used) return used;
+      save(); makeCopy(k, { kind: "vo", how: "sent", no: v.no, date: v.date, file: v.vofile ? v.vofile + " (uploaded " + dShort(TODAY()) + ")" : "" }, v.ids.map(function (id) { return copyItem(itemById(id)); })); v.ids.forEach(function (id) { var l = itemById(id); l.voOut = { no: v.no, date: v.date }; hist(l, "Sent to the client on variation order " + v.no + ", not signed yet"); });
       closeDlg(); renderAll(); toast(v.no + " is with the client. The red bar goes when it is signed.");
     });
+  var nb = document.getElementById("f_no"); if (nb) nb.insertAdjacentHTML("afterend", nextNoBtn("vo", "f_no"));
 }
 /* the totals of a set of lines: only lines with both a price and a cost count; our own fee costs 0. The margin is in the home currency */
 function lineSums(ls, job) {
-  var s = { gp: 0, gpp: 0, gc: 0, nc: 0, noCost: 0, noPrice: 0, off: 0, hb: 0 };
+  var s = { gp: 0, gpp: 0, gc: 0, nc: 0, noCost: 0, noPrice: 0, off: 0, hb: 0, dir: 0, opt: 0 };
   ls.forEach(function (l) {
+    if (l.direct) { s.dir++; return; } if (priceState(l) === "opt") { s.opt++; return; }
     if (takesOff(l)) { s.off++; return; } if (handsBack(l)) { s.hb++; return; }
     var c = lineCost(l), p = linePrice(l); if (l.own || (c === null && isCredit(l))) c = 0;
     if (p === null || p === undefined) { s.noPrice++; return; } if (c === null) { s.noCost++; return; }
@@ -4789,28 +4987,31 @@ function lineSums(ls, job) {
 }
 function totRow(title, ls, job, cls, full) {
   if (!ls.length) return ""; var s = lineSums(ls, job), gm = s.gp - s.gc, fxp = isForeign(PC(job));
-  var left = [s.noCost ? s.noCost + " with no cost yet" : "", s.noPrice ? s.noPrice + " with no client price" : "", s.off ? s.off + " taking a signed line off" : "", s.hb ? s.hb + " handing a sum back" : ""].filter(Boolean);
+  var left = [s.noCost ? s.noCost + " with no cost yet" : "", s.noPrice ? s.noPrice + " with no client price" : "", s.off ? s.off + " taking a signed line off" : "", s.hb ? s.hb + " handing a sum back" : "", s.opt ? s.opt + " optional" : "", s.dir ? s.dir + " the client pays direct" : ""].filter(Boolean);
   if (!s.nc) return left.length ? '<div class="small c8-totn">' + title + ": no total yet, " + left.join(", ") + ".</div>" : "";
   return '<div class="qsum c2-b c8-tot' + cls + '"><span class="c-name c2-wide"><b>' + title + '</b><span class="c2-sub small">' + s.nc + " line" + (s.nc === 1 ? "" : "s") + " with a price and a cost" + (left.length ? ". Left out: " + left.join(", ") : "") + '</span></span><span class="c-pap"></span><span class="c-qty"></span><span class="num c-price"><span class="plabel">Client price </span><b>' + esc(cp(s.gpp, job)) + "</b>" + (typeof full === "number" && full - s.gpp > 0.005 ? '<span class="small v9b-n2" title="The client price of the whole job, with the lines left out here">of ' + esc(cp(full, job)) + "</span>" : "") + (fxp ? '<span class="small v9b-n2">' + esc(HC()) + " " + money(s.gp) + "</span>" : "") + '</span><span class="num c-sup"><span class="plabel">Our cost </span><b>' + money(s.gc) + '</b></span><span class="num c-margin"><span class="plabel">Margin </span><b class="' + (gm < 0 ? "bad-text" : "") + '">' + money(gm) + '</b><span class="small v9b-n2">' + pct(gm, s.gp) + '</span></span><span class="c-st c2-wide"></span></div>';
 }
 /* a signed line that was dropped is still in the client price until a change takes it off */
-function goneAmt(t, job, F) { return r2(sum(jl(job).filter(function (l) { return l.st === "dropped" && l.g === "signed" && typeOf(l) === t && papShow(l, F); }), function (l) { return linePrice(l) || 0; })); }
+function goneAmt(t, job, F, kept) { return r2(sum(jl(job).filter(function (l) { return (!kept || priceState(l) === "kept") && l.st === "dropped" && onSigned(l) && !l.direct && typeOf(l) === t && papShow(l, F); }), function (l) { return linePrice(l) || 0; })); }
 function setAside(job, F) { return provSums(job).filter(function (s) { return !F || F === "p:" + s.paper; }); }
 function sumRow(s, job) {
   var p = paperOf(job, s.paper), cm = canMoney(), f = [["set aside", s.amt], ["drawn", s.drawn], ["handed back", s.back]].filter(function (x) { return x[1] > 0.005; });
   return '<div class="qline c2-line x-paper x-sum" style="--pc:' + papClr(job, p) + '"><div class="qsum c2-b"><span class="c-name c2-wide"><span class="v9b-nm"><b>' + esc(s.d) + '</b></span><span class="c2-sub small">A sum set aside inside the signed price' + (cm ? ": " + f.map(function (x) { return esc(cp(x[1], job)) + " " + x[0]; }).join(", ") : "") + '</span></span><span class="c-pap"><span class="p-tag" style="--jc:' + papClr(job, p) + '"><i class=i-file></i>' + papName(job, p) + '</span><span class="small">' + esc(p.no) + '</span></span><span class="c-qty"></span><span class="num c-price"><span class="plabel">Not drawn </span>' + (cm ? esc(cp(r2(s.amt - s.drawn), job)) : "") + '</span><span class="num c-sup"></span><span class="num c-margin"></span><span class="c-st c2-wide"></span></div></div>';
 }
 function typeHead(t, i, ls, job, open, more, kept) {
-  more = more || 0; kept = kept || 0; var cm = canMoney(), ys = ls.filter(isYes), ws = ls.filter(function (l) { return !isYes(l); }), bare = ls.filter(isBare).length, P = function (a) { return sum(a, function (l) { return linePrice(l) || 0; }); };
-  var cost = 0, noC = 0; ys.forEach(function (l) { if (l.own || takesOff(l) || handsBack(l)) return; var c = lineCost(l); if (c === null) { if (!isCredit(l)) noC++; } else cost += c; });
+  more = more || 0; kept = kept || 0; var cm = canMoney(), ys = ls.filter(isYes), ws = ls.filter(function (l) { return !isYes(l); }), bare = ls.filter(isBare).length, P = function (a) { return sum(a, function (l) { return l.direct || priceState(l) === "opt" ? 0 : linePrice(l) || 0; }); };
+  var cost = 0, noC = 0; ys.forEach(function (l) { if (noSup(l) || takesOff(l) || handsBack(l)) return; var c = lineCost(l); if (c === null) { if (!isCredit(l)) noC++; } else cost += c; });
   return '<div class="w2-sec c2-b x-ty" data-type="' + esc(t) + '"><span class="v9b-sn"><button class="c8-chev' + (open ? " open" : "") + '" type="button" data-foldgrp="t' + i + '" aria-expanded="' + open + '" aria-label="' + (open ? "Fold " : "Open ") + esc(t) + '"></button><b>' + esc(t) + '</b><span class="small">' + (ls.length ? ls.length + " line" + (ls.length === 1 ? "" : "s") : "") + (ws.length ? ", " + ws.length + " waiting" : "") + "</span>" + (bare ? '<span class="p-tag none">' + bare + " with nothing signed</span>" : "") + "</span>" +
-    (cm ? '<span class="num w2-secp" title="Confirmed client price under this heading">' + (ys.length || Math.abs(more) > 0.005 ? '<span class="plabel">Confirmed </span>' + esc(cp(r2(P(ys) + more), job)) : "") + (kept > 0.005 ? '<span class="small">' + esc(cp(kept, job)) + " on dropped lines</span>" : "") + (ws.length && Math.abs(P(ws)) > 0.005 ? '<span class="small">' + (P(ws) > 0 ? "+" : "") + esc(cp(P(ws), job)) + " waiting</span>" : "") + "</span>" : "") +
+    (cm ? '<span class="num w2-secp" title="Confirmed client price under this heading">' + (ys.length || Math.abs(more) > 0.005 ? '<span class="plabel">Confirmed </span>' + esc(cp(r2(P(ys) + more), job)) : "") + (Math.abs(kept) > 0.005 ? '<span class="small">' + esc(cp(kept, job)) + " on dropped lines</span>" : "") + (ws.length && Math.abs(P(ws)) > 0.005 ? '<span class="small">' + (P(ws) > 0 ? "+" : "") + esc(cp(P(ws), job)) + " waiting</span>" : "") + "</span>" : "") +
     '<span class="num x-tc" title="Our cost of the confirmed lines">' + (cost > 0.005 ? money(cost) : "") + (noC ? '<span class="small bad-text">' + noC + " to come</span>" : "") + "</span></div>";
 }
 document.addEventListener("click", function (e) {
   var t = e.target, x; if (!t.closest) return;
   if ((x = t.closest("[data-qf]"))) { var k = x.dataset.qf; state.qf = { job: state.job, k: k }; renderJob(); var b = Array.prototype.filter.call(document.querySelectorAll("[data-qf]"), function (y) { return y.dataset.qf === k; })[0]; if (b) b.focus(); return; }
   if (t.closest("[data-vosent]")) voSentForm();
+  if ((x = t.closest("[data-nextno]"))) nextNo(x);
+  if ((x = t.closest("[data-copy]"))) copyDlg(x.dataset.copy);
+  if (t.closest("[data-moved]")) movedDlg();
 });
 document.addEventListener("change", function (e) {
   var t = e.target, d = t.dataset || {};
@@ -4831,8 +5032,9 @@ function budgetCard() {
   }).join("") + "</div>" : "";
   return '<div class="card v9b-bud">' + head2("Price, cost and margin") +
     (!nPap ? '<div class="w1-ask">No signed quotation yet. Add one and type or paste its lines: each line becomes an item below, and their sum is the client price.</div>' : "") +
-    '<div class="v9b-b3"><div class="v9b-bx"><div class="k-lab">Client price ' + itip("What the client pays us, before GST." + (ext ? " The dotted part is outside it: if the client says yes to every change, the price becomes " + C(t.budget + t.extraWait) + "." : "")) + '</div><div class="k-big">' + C(t.budget) + "</div>" + bar +
-    (t.unusedDropped > 0.005 ? '<div class="v9b-lr"><i class=i-info></i><span class="v9b-lw">on dropped lines ' + itip("This part of the signed price is on lines we dropped. It stays in the client price until a change line takes it off.") + "</span><b>" + C(t.unusedDropped) + "</b></div>" : "") + "</div>" + costBar(t) +
+    '<div class="v9b-b3"><div class="v9b-bx"><div class="k-lab">Client price ' + itip("What the client pays us, before GST." + (ext ? " The dotted part is outside it: if the client says yes to every change, the price becomes " + C(t.budget + t.extraWait) + "." + (t.optWait ? " Optional lines are not in it." : "") : "")) + '</div><div class="k-big">' + C(t.budget) + "</div>" + bar +
+    (Math.abs(t.unusedDropped) > 0.005 ? '<div class="v9b-lr"><i class=i-info></i><span class="v9b-lw">on dropped lines ' + itip("This part of the signed price is on lines we dropped. It stays in the client price until a change line takes it off.") + "</span><b>" + C(t.unusedDropped) + "</b></div>" : "") +
+    (t.optWait > 0.005 ? '<div class="v9b-lr"><i class=i-info></i><span class="v9b-lw">optional, not in the total</span><b>' + C(t.optWait) + "</b></div>" : "") + (Math.abs(t.direct) > 0.005 ? '<div class="v9b-lr"><i class=i-info></i><span class="v9b-lw">client pays direct, not in the total</span><b>' + C(t.direct) + "</b></div>" : "") + "</div>" + costBar(t) +
     '<div class="v9b-bx"><div class="k-lab">Margin ' + itip("On confirmed items with a price and a cost" + (t.ownP ? ", our own fee included." : ".")) + "</div>" + (t.priceYesCosted || m ? '<div class="k-big' + (m < -0.005 ? " bad-text" : "") + '">' + money(m) + "</div>" + (t.priceYesCosted ? '<div class="small">' + pct(m, t.priceYesCosted) + " of " + money(t.priceYesCosted) + "</div>" : "") : '<div class="small">Shows once a confirmed line has a price and a cost.</div>') + "</div></div>" + sums + "</div>";
 }
 function renderQuotes() {
@@ -4840,12 +5042,12 @@ function renderQuotes() {
   if (F && !all.some(function (l) { return papShow(l, F); })) { state.qf = null; F = ""; }
   var shown = all.filter(function (l) { return papShow(l, F); }), live = shown.filter(function (l) { return l.st !== "dropped"; }), gone = shown.filter(function (l) { return l.st === "dropped"; });
   var cols = function (d) { return '<div class="v9b-t"><div class="qcols c2-b"><span>Item</span><span class="x-ph">Signed on</span><span class="num">How many</span><span class="num c-price">Client price' + pcLab(job) + '</span><span class="num">Our cost</span><span class="num c-margin">Margin</span><span>' + d + "</span></div>"; };
-  html += '<div class="qgroup" data-grp="live"><div class="qhead c8-gh"><h3>Items by type of job</h3><span class="cnt" title="' + live.length + " item" + (live.length === 1 ? "" : "s") + '">' + live.length + "</span></div>" + (all.length ? papKey(job, all) : "");
+  html += '<div class="qgroup" data-grp="live"><div class="qhead c8-gh"><h3>Items by type of job</h3><span class="cnt" title="' + live.length + " item" + (live.length === 1 ? "" : "s") + '">' + live.length + "</span></div>" + (all.length ? papKey(job, all) : "") + guestBar(job);
   if (!live.length) html += '<div class="v9b-none">' + (all.length ? "Nothing here." : "Nothing here yet.") + "</div>";
   else {
     html += cols("Next step");
     typeOrder().forEach(function (t, i) {
-      var ls = live.filter(function (l) { return typeOf(l) === t; }); var kept = goneAmt(t, job, F), aside = t === T_CRED ? setAside(job, F) : [], more = r2(kept + sum(aside, function (s) { return s.amt - s.drawn; })); if (!ls.length && !aside.length && Math.abs(more) < 0.005) return;
+      var ls = live.filter(function (l) { return typeOf(l) === t; }); var kept = goneAmt(t, job, F), aside = t === T_CRED ? setAside(job, F) : [], more = r2(kept + sum(aside, function (s) { return s.amt - s.drawn; })); if (!F) kept = goneAmt(t, job, F, true); if (!ls.length && !aside.length && Math.abs(more) < 0.005) return;
       var open = !fold["t" + i]; html += typeHead(t, i, ls, job, open, more, kept);
       if (open && t === T_CRED) aside.forEach(function (s) { html += sumRow(s, job); });
       if (open) ls.filter(isYes).concat(ls.filter(function (l) { return !isYes(l); })).forEach(function (l) { html += lineHtml(l); });
@@ -4862,7 +5064,7 @@ function renderQuotes() {
     var t = totals(), j = J(job), gr = j.gstRate, hasG = typeof gr === "number", gst = hasG ? r2(t.budget * gr / 100 + 1e-9) : 0, mi = moneyIn(job), C = function (x) { return esc(cp(x, job)); }, all = r2(t.budget + gst), fx = isForeign(j.cur) && j.rate > 0;
     var FR = function (w, v, cls) { return '<div class="w2-fr' + (cls || "") + '"><span>' + w + "</span><span>" + v + "</span></div>"; };
     html += '<div class="card w2-foot">' + FR("Client price before GST", C(t.budget)) + FR((hasG ? "GST " + gr + "%" : "No GST on this job") + " " + itip("The GST rate is set under Edit job. Unit prices marked ++ have the service charge put on the line."), hasG ? C(gst) : "") + FR(hasG ? "With GST" : "The client pays", "<b>" + C(all) + "</b>", " w2-frt") + (fx ? FR("In " + esc(isForeign(PC(job)) ? HC() : j.cur) + " at " + j.rate, isForeign(PC(job)) ? money(inHome(all, job)) : esc(curTxt(r2(all / j.rate), j.cur)), " v9b-q") : "") +
-      FR("Billed so far, before GST", C(mi.billed), " v9b-q v9b-top") + (mi.left > 0.005 ? FR("Still to bill", C(mi.left), " v9b-q") : mi.left < -0.005 ? FR("Billed above the client price", C(-mi.left), " v9b-q bad-text") : "") + "</div>";
+      (Math.abs(t.direct) > 0.005 ? FR("Client pays direct, before GST", C(t.direct), " v9b-q v9b-top") : "") + FR("Billed so far, before GST", C(mi.billed), Math.abs(t.direct) > 0.005 ? " v9b-q" : " v9b-q v9b-top") + (mi.left > 0.005 ? FR("Still to bill", C(mi.left), " v9b-q") : mi.left < -0.005 ? FR("Billed above the client price", C(-mi.left), " v9b-q bad-text") : "") + "</div>";
   }
   document.getElementById("t-quotes").innerHTML = html; alarmSlim();
   var ei = document.querySelector("[data-ednin]"); if (ei) { ei.focus(); ei.select(); }
@@ -4876,30 +5078,30 @@ function histHtml(l) {
 }
 function lineHtml(l) {
   var c = lineCost(l), p = linePrice(l), q = picked(l), id = l.id, nm = esc(sn(l)), cm = canMoney(), lk = isLocked(l), hb = handsBack(l), off = hb || takesOff(l);
-  var hasP = p !== null && p !== undefined, hp = hasP ? inHome(p, l.job) : null, m = l.own ? hp : c === null || !hasP ? null : r2(hp - c), PT = function (x) { return esc(cp(x, l.job)); };
-  var waiting = l.st === "quoted", costEditable = !l.own && !off && l.st !== "dropped" && l.st !== "paid";
-  var auto = l.priceAuto && l.markup !== null && l.markup !== undefined, fol = !!l.follow && l.markup !== null && l.markup !== undefined, ed = state.edn && state.edn.id === id ? state.edn.k : "";
+  var hasP = p !== null && p !== undefined, hp = hasP ? inHome(p, l.job) : null, m = l.direct ? null : l.own ? hp : c === null || !hasP ? null : r2(hp - c), PT = function (x) { return esc(cp(x, l.job)); };
+  var waiting = l.st === "quoted", costEditable = !noSup(l) && !off && l.st !== "dropped" && l.st !== "paid";
+  var auto = l.priceAuto && l.markup !== null && l.markup !== undefined, pin = inPaper(l), fol = !pin && !!l.follow && l.markup !== null && l.markup !== undefined, pcL = !pin && isPct(l), ed = state.edn && state.edn.id === id ? state.edn.k : "";
   var edBox = function (k, val, label) { return '<span class="w2-ed"><input class="edit" data-ednin="' + id + ":" + k + '" value="' + (val === null || val === undefined ? "" : val.toFixed(2)) + '" inputmode="decimal" aria-label="' + label + " for " + nm + '. Enter saves, Escape cancels"><button class="btn btn-sm btn-primary" type="button" data-ednsave="1">Save</button></span>'; }, N2 = function (t) { return '<span class="small v9b-n2">' + t + "</span>"; };
   var priceCell;
   if (!cm) priceCell = "";
   else if (l.nc) priceCell = '<span class="small">not charged</span>';
   else if (ed === "price") priceCell = edBox("price", p, "Client price");
-  else if (waiting && !lk && !hasOpts(l) && !auto) priceCell = '<button class="w2-num' + (hasP ? "" : " miss") + '" type="button" data-edn="' + id + ':price" title="Change the client price" aria-label="Client price of ' + nm + ": " + (hasP ? PT(p) : "not set") + '. Change it">' + (l.from && hasP ? "from " : "") + (hasP ? PT(p) : "Set price") + "</button>";
-  else priceCell = (l.st === "dropped" || fol || (waiting && !lk && (auto || hasOpts(l))) ? "" : '<span class="lock" title="Locked: ' + (l.g === "signed" ? "on the signed quotation" : "the client said yes") + '"><i class=i-lock></i><span class="sr">locked</span></span>') + '<button class="w2-num w2-trail" type="button" data-ptrail="' + id + '" title="Show where this price comes from" aria-label="Client price of ' + nm + ': where it comes from">' + (l.from ? "from " : "") + (hasP ? PT(p) : '<span class="' + (l.st === "dropped" ? "small" : "miss") + '">' + (hasOpts(l) ? "Pick an option" : "no price") + "</span>") + "</button>" + (l.st === "dropped" ? "" : fol ? N2("follows cost") : waiting && auto && !lk ? N2("cost + " + l.markup + "%") : waiting && hasOpts(l) && !lk ? N2("by option") : "");
+  else if (waiting && !lk && !hasOpts(l) && !auto && !pcL && !l.guestsOf) priceCell = '<button class="w2-num' + (hasP ? "" : " miss") + '" type="button" data-edn="' + id + ':price" title="Change the client price" aria-label="Client price of ' + nm + ": " + (hasP ? PT(p) : "not set") + '. Change it">' + (l.from && hasP ? "from " : "") + (hasP ? PT(p) : "Set price") + "</button>";
+  else priceCell = (l.st === "dropped" || fol || pcL || (waiting && !lk) ? "" : '<span class="lock" title="Locked: ' + (l.g === "signed" ? "on the signed quotation" : "the client said yes") + '"><i class=i-lock></i><span class="sr">locked</span></span>') + '<button class="w2-num w2-trail" type="button" data-ptrail="' + id + '" title="Show where this price comes from" aria-label="Client price of ' + nm + ': where it comes from">' + (l.from ? "from " : "") + (hasP ? PT(p) : '<span class="' + (l.st === "dropped" ? "small" : "miss") + '">' + (hasOpts(l) ? "Pick an option" : "no price") + "</span>") + "</button>" + (l.st === "dropped" ? "" : fol ? N2("follows cost") : pcL ? N2("follows its lines") : waiting && auto && !lk ? N2("cost + " + l.markup + "%") : waiting && hasOpts(l) && !lk ? N2("by option") : "");
   var from = costFrom(l), subs = [], facts = [];
-  if (l.own) subs.push("Our own staff time");
+  if (l.own) subs.push(isPct(l) ? "Our own fee" : "Our own staff time");
   else if (l.st === "dropped") subs.push(esc(l.why));
   else if (hb) subs.push(cm ? "Takes the provisional sum off the client price" : "Takes a provisional sum off"); else if (off) subs.push(cm ? "Takes a signed line off the client price" : "Takes a signed line off");
   else subs.push(esc(q ? supName(q) : "No supplier picked"));
   if (l.cat) subs.push(esc(l.cat));
   if (l.st !== "dropped" && !hb && typeOf(l) === T_NONE) subs.push('<select class="sel x-sc" data-setcat="' + id + '" aria-label="Category of ' + nm + '">' + catOpts(l.cat, "Pick a category") + "</select>");
-  if (l.st !== "dropped" && !l.own && !off) facts.push(taskLink(l) || noTask(l));
+  if (l.st !== "dropped" && !noSup(l) && !off) facts.push(taskLink(l) || noTask(l));
   if (l.needBy) facts.push('<span class="v9b-f"><i class=i-cal></i>Needed ' + dShort(l.needBy) + "</span>");
   if (l.orderBy) facts.push('<span class="v9b-f"><i class=i-clock></i>Order by ' + dShort(l.orderBy) + "</span>");
-  var costCell = l.own ? "0.00" + N2("our fee") : off ? '<span class="small">none</span>' : ed === "cost" ? edBox("cost", c, "Our cost") : costEditable ? '<button class="w2-num' + (c === null ? " miss" : "") + '" type="button" data-edn="' + id + ':cost" title="' + (c === null ? "No cost yet: type it here" : "Change the cost") + '" aria-label="Our cost for ' + nm + ": " + (c === null ? "missing" : money(c)) + '. Change it">' + (c === null ? "Type cost" : money(c)) + "</button>" : c === null ? '<span class="small">no cost</span>' : money(c);
+  var costCell = l.direct ? '<span class="small">client pays</span>' : l.own ? "0.00" + N2("our fee") : off ? '<span class="small">none</span>' : ed === "cost" ? edBox("cost", c, "Our cost") : costEditable ? '<button class="w2-num' + (c === null ? " miss" : "") + '" type="button" data-edn="' + id + ':cost" title="' + (c === null ? "No cost yet: type it here" : "Change the cost") + '" aria-label="Our cost for ' + nm + ": " + (c === null ? "missing" : money(c)) + '. Change it">' + (c === null ? "Type cost" : money(c)) + "</button>" : c === null ? '<span class="small">no cost</span>' : money(c);
   var notes = [], cp0 = costParts(l), xs = l.extras || [];
   if (ovLow(l)) notes.push('<span class="small bad-text">The typed cost of ' + money(l.ov) + ' is below its invoices, so the invoices count.</span> <button class="crumb small" type="button" data-resetcost="' + id + '">Take the typed cost off</button>');
-  if (!l.own && !off && ed !== "cost") {
+  if (!noSup(l) && !off && ed !== "cost") {
     if (from === "typed") costCell += '<span class="small v9b-n2">typed <button class="btn-ico btn v9b-rs" type="button" data-resetcost="' + id + '" title="Go back to the worked-out cost" aria-label="Go back to the worked-out cost of ' + nm + '"><i class=i-undo></i></button></span>';
     if (from === "invoices") costCell += N2(cp0.last ? "final invoice" : "from invoices");
     if (l.est && l.st !== "dropped") costCell += N2("estimate");
@@ -4908,10 +5110,10 @@ function lineHtml(l) {
   if (xs.length && from === "quote") notes.push('<span class="small">Cost includes ' + xs.map(function (x) { return esc(x.w) + " " + money(x.amt) + (x.sup && D.suppliers[x.sup] && String(x.w).indexOf(D.suppliers[x.sup].name) < 0 ? " (" + esc(D.suppliers[x.sup].name) + ")" : ""); }).join(", ") + "</span>");
   var optL = !hasOpts(l) ? "" : '<span class="c2-sub w2-opts">' + l.opts.map(function (o) { var on = o.id === l.optPick; return '<span class="w2-opt' + (on ? " on" : "") + '"><i' + (on ? " class=i-check" : "") + '></i><span>' + esc(cap(o.label)) + '</span><span class="num">' + (cm && typeof o.price === "number" ? PT(o.price) : "") + '</span><span class="sr">' + (on ? "picked" : l.optPick ? "not picked" : "not picked yet") + "</span></span>"; }).join("") + "</span>";
   var mc = l.st === "dropped" || !cm ? "" : hb ? "" : off ? '<span class="small" style="white-space:normal">with the line it takes off</span>' : m === null ? '<span class="v9b-no"></span>' : '<b class="' + (m < 0 ? "bad-text" : "") + '">' + money(m) + "</b>" + (l.nc ? "" : N2(pct(m, hp)));
-  var stCell;
+  var stCell, yesBtn = function (c) { return '<div class="c2-track' + c + '" role="group" aria-label="Where ' + nm + ' is"><button class="c2-st n" type="button" data-step-line="' + id + ':yes" aria-label="' + nextLabel("yes", nm) + '"><i></i>Client yes</button></div>'; };
   if (l.st === "dropped") stCell = '<button class="btn btn-act btn-ghost" type="button" data-step-line="' + id + ':restore" aria-label="Bring ' + nm + ' back"><i class=i-undo></i>Bring back</button>';
-  else if (l.own) stCell = '<span class="badge badge-muted">' + ST[l.st] + "</span>";
-  else if (isCredit(l) && !l.nc) stCell = isYes(l) ? '<span class="badge badge-muted">Client said yes</span>' : '<div class="c2-track" role="group" aria-label="Where ' + nm + ' is"><button class="c2-st n" type="button" data-step-line="' + id + ':yes" aria-label="' + nextLabel("yes", nm) + '"><i></i>Client yes</button></div>';
+  else if (l.own || (l.direct && isYes(l))) stCell = '<span class="badge badge-muted">' + ST[l.st] + "</span>" + (l.st === "quoted" && !l.nc ? yesBtn(" own-yes") : "");
+  else if ((isCredit(l) || l.direct) && !l.nc) stCell = isYes(l) ? '<span class="badge badge-muted">Client said yes</span>' : yesBtn("");
   else stCell = trackHtml(l, nm);
   var tipTxt = "Press Use on a quote to make it the one we use." + (isYes(l) ? " The client price stays locked; the cost and margin move." : "") + (l.approved && l.approved.sup ? " The client said yes to " + esc(l.approved.sup) + (cm ? " at " + PT(l.approved.price) : "") + " on " + dShort(l.approved.date) + "." : "");
   var qs = liveQuotes(l).slice().sort(function (a, b) { if ((a.id === l.pick) !== (b.id === l.pick)) return a.id === l.pick ? -1 : 1; var ca = qCost(l, a), cb = qCost(l, b); if (ca === null) return 1; if (cb === null) return -1; return ca - cb; }).map(function (qq, qi) {
@@ -4931,19 +5133,19 @@ function lineHtml(l) {
   var ivs = invs(l).map(function (v) { return supInvRow(v, l); }).join("");
   var h = l.hist.length ? '<span class="c7-logw"><button class="btn btn-sm btn-ghost c7-logbtn" type="button" data-log="' + id + '" aria-expanded="' + !!openLog[id] + '" aria-label="Change log of ' + nm + '">Change log (' + l.hist.length + ")</button>" + (openLog[id] ? '<div class="c7-log" role="dialog" aria-label="Change log"><div class="c7-log-h"><b>Change log</b><button class="x" type="button" data-log="' + id + '" aria-label="Close the change log"><i class=i-x></i></button></div>' + histHtml(l) + "</div>" : "") + "</span>" : "";
   var cd = l.card && cardById(l.card), hasCard = cd && cd.list !== ARCH, sib = moveSibs(l);
-  var acts = '<div class="row-actions v9b-acts"><button class="btn btn-sm" type="button" data-item="' + id + '" aria-label="Edit ' + nm + '"><i class=i-edit></i>Edit</button>' + (l.st !== "dropped" && !l.own && !off ? '<button class="btn btn-sm" type="button" data-swap="' + id + '" aria-label="Change supplier for ' + nm + '"><i class=i-swap></i>Change supplier</button><button class="btn btn-sm" type="button" data-addsup="' + id + '" aria-label="Add another supplier for ' + nm + '"><i class=i-plus></i>' + (liveQuotes(l).length ? "Add another supplier" : "Add a supplier") + "</button>" : "") +
+  var acts = '<div class="row-actions v9b-acts"><button class="btn btn-sm" type="button" data-item="' + id + '" aria-label="Edit ' + nm + '"><i class=i-edit></i>Edit</button>' + (l.st !== "dropped" && !noSup(l) && !off ? '<button class="btn btn-sm" type="button" data-swap="' + id + '" aria-label="Change supplier for ' + nm + '"><i class=i-swap></i>Change supplier</button><button class="btn btn-sm" type="button" data-addsup="' + id + '" aria-label="Add another supplier for ' + nm + '"><i class=i-plus></i>' + (liveQuotes(l).length ? "Add another supplier" : "Add a supplier") + "</button>" : "") +
     (hasCard ? '<button class="btn btn-sm" type="button" data-card="' + cd.id + '" aria-label="Open the ' + nm + ' task"><i class=i-check-circle></i>Open task</button>' : "") + '<span class="v9b-ar">' +
     (sib.length > 1 ? '<button class="btn btn-ico" type="button" data-mvline="' + id + ':-1" title="Move up" aria-label="Move ' + nm + ' up"' + (sib[0] === l ? " disabled" : "") + '><i class=i-arrow-up></i></button><button class="btn btn-ico" type="button" data-mvline="' + id + ':1" title="Move down" aria-label="Move ' + nm + ' down"' + (sib[sib.length - 1] === l ? " disabled" : "") + "><i class=i-arrow-down></i></button>" : "") +
     (l.st !== "dropped" ? '<button class="btn btn-sm btn-ghost" type="button" data-step-line="' + id + ':drop" aria-label="Drop ' + nm + '">Drop item</button>' : "") + h + "</span></div>";
   var open = openLines[id] ? " open" : "";
   var B = function (t) { return ' <span class="badge badge-muted">' + t + "</span>"; };
-  var badges = (l.prov ? B((handsBack(l) ? "hands back " : "from ") + esc(provName(l.job, l.prov))) : "") + (l.nc ? B("not charged to the client") : "") + (l.opt ? B("Optional") : "") + (hasOpts(l) && waiting ? B("client picks 1 option") : "") + (l.ck ? B(esc(ckText(l))) : "") + (fol ? B("follows cost") : "") + (l.removedBy ? B("taken off by a change") : "");
+  var badges = (l.prov ? B((handsBack(l) ? "hands back " : "from ") + esc(provName(l.job, l.prov))) : "") + (l.nc ? B("not charged to the client") : "") + kindWord(l).map(function (w) { return B(esc(w)).replace("badge-muted", "badge-muted k-apart"); }).join("") + (hasOpts(l) && waiting ? B("client picks 1 option") : "") + (l.ck && l.ck !== "instead" ? B(esc(ckText(l))) : "") + (fol ? B("follows cost") : "") + (l.removedBy ? B("taken off by a change") : "");
   var up = cm && typeof l.unitPrice === "number" && typeof l.qn === "number" && (l.basis === "unit" || l.g === "signed") ? '<span class="small w2-up v9b-n2">\u00d7 ' + PT(l.unitPrice) + (l.pp ? " ++" : "") + "</span>" : "";
   var ps = papState(l), pp0 = papOf(l);
   return '<div class="qline c2-line x-' + ps + (l.st === "dropped" ? " dropped" : "") + open + '"' + (pp0 ? ' style="--pc:' + papClr(l.job, pp0) + '"' : "") + ' data-line="' + id + '" draggable="' + (sib.length > 1 && !ed ? "true" : "false") + '"><div class="qsum c2-b" role="button" tabindex="0" aria-expanded="' + !!open + '">' +
     '<span class="c-name c2-wide"><span class="tw"><i class=i-right></i></span><span class="v9b-nm"><b>' + esc(l.n) + "</b>" + badges + "</span>" + (l.desc ? '<span class="c2-sub small v9b-desc">' + esc(l.desc) + "</span>" : "") + '<span class="c2-sub small v9b-who">' + subs.map(function (x) { return "<span>" + x + "</span>"; }).join("") + "</span>" + (facts.length ? '<span class="c2-sub small v9b-fs">' + facts.join("") + "</span>" : "") + optL + (notes.length ? '<span class="c2-sub">' + notes.join(" ") + "</span>" : "") + "</span>" +
     papCell(l) + '<span class="c-qty num"><span class="plabel">How many </span>' + esc(l.qty) + up + '</span><span class="num c-price"><span class="plabel">Client price </span>' + priceCell + '</span><span class="num c-sup"><span class="plabel">Our cost </span>' + costCell + '</span><span class="num c-margin"><span class="plabel">Margin </span>' + mc + '</span><span class="c-st c2-wide">' + stCell + "</span></div>" +
-    '<div class="qbody">' + (off ? '<div class="small">This line takes ' + esc((itemById(l.of) || {}).n || "a signed line") + (cm ? " off the client price" : " off the job") + " once the client says yes. It has no cost of its own.</div>" : qs ? '<div class="c9-cards">' + qs + "</div>" : '<div class="small">No supplier price yet. Add a supplier: pick a line from the quotes on file, or add a new quote.</div>') +
+    '<div class="qbody">' + (off ? '<div class="small">This line takes ' + esc((itemById(l.of) || {}).n || "a signed line") + (cm ? " off the client price" : " off the job") + " once the client says yes. It has no cost of its own.</div>" : qs ? '<div class="c9-cards">' + qs + "</div>" : noSup(l) ? "" : '<div class="small">No supplier price yet. Add a supplier: pick a line from the quotes on file, or add a new quote.</div>') +
     (ivs ? '<div class="sub-rows"><div class="k-lab">Supplier invoices</div>' + ivs + "</div>" : "") + acts + "</div></div>";
 }
 /* the 4 dots: the same on the row and in the item pop-up */
@@ -4974,7 +5176,7 @@ function ednSave() {
   var pr = el.dataset.ednin.split(":"), l = itemById(pr[0]), k = pr[1], raw = el.value.trim(), v = raw === "" ? null : num(raw);
   if (raw !== "" && (v === null || (v < 0 && !(k === "price" && l.g !== "signed")))) { toast((k === "price" ? "Client price" : "Our cost") + " must be a number, such as 1200.50. Nothing changed.", true); return; }
   state.edn = null;
-  if (k === "price") { var op = linePrice(l); if ((op === undefined ? null : op) !== v) { save(); l.price = v; l.priceAuto = false; l.basis = "price"; hist(l, "Client price changed in the table", op === null || op === undefined ? "not set" : cp(op, l.job), v === null ? "not set" : cp(v, l.job)); } }
+  if (k === "price") { var op = linePrice(l); if ((op === undefined ? null : op) !== v) { save(); var fcts = yesFacts(l); l.price = v; l.priceAuto = false; l.basis = "price"; choiceMoved(l, fcts); fullGone(l); hist(l, "Client price changed in the table", op === null || op === undefined ? "not set" : cp(op, l.job), v === null ? "not set" : cp(v, l.job)); } }
   else { var oc = l.ov === undefined ? null : l.ov, was = lineCost(l); if (oc !== v) { save(); l.ov = v; hist(l, v === null ? "Typed cost cleared in the table; the cost is worked out again" : "Cost typed in the table", was === null ? "missing" : money(was), v === null ? (lineCost(l) === null ? "missing" : money(lineCost(l))) : money(v)); } }
   renderJob();
 }
@@ -4986,9 +5188,14 @@ function priceTrail(id) {
   else if (l.yes) R("The client's yes: " + esc(l.yes.how), dShort(l.yes.date), l.approved ? l.approved.price : l.price);
   else R("Not signed yet: the price can still change", "", null);
   l.hist.filter(function (x) { return /price|corrected/i.test(x.t) && !/^Client said yes/.test(x.t); }).forEach(function (x) { R(esc(x.t) + (x.o !== undefined ? " (was " + esc(String(x.o)) + ", now " + esc(String(x.n)) + ")" : ""), dShort(x.d) + (x.at ? " " + esc(x.at) : "") + (x.who ? ", " + esc(x.who) : ""), null); });
-  var ch = jl(l.job).filter(function (x) { return x.of === l.id; }), net = l.st === "dropped" ? 0 : p || 0;
-  ch.forEach(function (x) { var xp = linePrice(x) || 0; if (isYes(x) && x.st !== "dropped") net += xp; R("Change line: " + esc(x.n) + " (" + esc(ckText(x)) + ")", x.st === "dropped" ? "dropped" : isYes(x) ? "client said yes " + dShort(x.yes.date) : "waiting for the client's yes", xp); });
-  if (l.follow && l.markup !== null) R("This line is cost plus " + l.markup + "%: its price follows our cost", "", null);
+  var ch = jl(l.job).filter(function (x) { return x.of === l.id; }), net = l.st === "dropped" && !onSigned(l) ? 0 : p || 0;
+  ch.forEach(function (x) { var xp = linePrice(x) || 0; if (holds(x)) net += xp; R("Change line: " + esc(x.n) + " (" + esc(ckText(x)) + ")", x.st === "dropped" ? "dropped" : isYes(x) ? "client said yes " + dShort(x.yes.date) : "waiting for the client's yes", xp); });
+  var pin = inPaper(l);
+  if (l.follow && l.markup !== null) R("This line is cost plus " + l.markup + "%: " + (pin ? "its price was fixed when the paper was signed" : "its price follows our cost until the paper is signed"), "", null);
+  if (isPct(l)) { var on = pctOn(l); R(esc(l.pct + "% of: " + l.pctOf.map(function (z) { return itemById(z) ? sn(itemById(z)) : "a line that is gone"; }).join(", ")), "", on); R(pin ? "It was fixed when the paper was signed" : "It follows these lines until the paper is signed", "", null); }
+  if (l.guestsOf) R("For each guest: " + esc(guestWord(l.job, l.guestsOf)), "", null);
+  if (typeof l.full === "number") R("Full price shown to the client", "", l.full);
+  if (l.direct) R("The client pays the supplier direct: we do not bill it", "", null);
   R("<b>Price of this line now</b>" + (l.st === "dropped" ? " (dropped)" : ""), "", p);
   if (ch.length) R("<b>With its approved change lines</b>", "", net);
   openDlg(head("Client price: " + esc(l.n), "") + '<div class="sub-rows mny v9b-trs">' + rows.join("") + '</div><div class="row-actions"><button class="btn btn-sm" type="button" data-item="' + l.id + '" data-focus="price"><i class=i-edit></i>Open the item</button></div>');
@@ -4999,7 +5206,7 @@ function paperText(l) {
   if (p) return "Signed quotation " + p.no;
   var base = l.ck ? cap(ckText(l)) : l.opt ? "Optional line" : "Change";
   if (l.prov) return (handsBack(l) ? "Hands back " : "From ") + provName(l.job, l.prov) + (isYes(l) ? ", client said yes" : ", waiting for the client's yes");
-  if (l.st === "dropped") return base + ", dropped";
+  if (l.st === "dropped") return base + ", dropped"; if (l.direct && isYes(l) && !l.vo) return base + ", client said yes, client pays direct";
   return base + (isYes(l) ? ", client said yes" + (l.vo ? ", in " + l.vo : "") : ", waiting for the client's yes");
 }
 
@@ -5009,17 +5216,238 @@ function priceDetail() {
   var W = function (cls, a, date, amt) { return '<tr class="' + cls + '"><td>' + a + "</td><td>" + date + '</td><td class="num">' + amt + "</td><td></td></tr>"; };
   CM().signed.forEach(function (x) {
     var vo = isVO(x), n = vo ? voItems(job, x).length : (x.lines || []).length, sums = t.sums.filter(function (s) { return s.paper === x.id; });
-    rows += '<tr class="' + (sums.length ? "pr-j" : "") + '"><td><b>' + esc(x.no) + '</b> <span class="small">' + (vo ? "Variation order, " + n + " approved change" + (n === 1 ? "" : "s") : "Signed quotation, " + n + " line" + (n === 1 ? "" : "s")) + "</span>" + (x.what ? '<div class="small">' + esc(x.what) + "</div>" : "") + (x.file ? '<button class="crumb pr-f" type="button" data-openfile="' + esc(x.file) + '" title="' + esc(baseName(x.file)) + '"><i class=i-file></i><span>' + esc(baseName(x.file)) + "</span></button>" : "") + "</td><td>" + dShort(x.date) + '</td><td class="num">' + C(paperAmt(job, x)) + '</td><td><button class="btn btn-ico" type="button" data-editsigned="' + x.id + '" title="Open, edit or delete" aria-label="Open, edit or delete ' + esc(x.no) + '"><i class=i-edit></i></button></td></tr>';
+    rows += '<tr class="' + (sums.length ? "pr-j" : "") + '"><td><b>' + esc(x.no) + '</b> <span class="small">' + (vo ? "Variation order, " + n + " approved change" + (n === 1 ? "" : "s") : "Signed quotation, " + n + " line" + (n === 1 ? "" : "s")) + "</span>" + (x.what ? '<div class="small">' + esc(x.what) + "</div>" : "") + (x.file ? '<button class="crumb pr-f" type="button" data-openfile="' + esc(x.file) + '" title="' + esc(baseName(x.file)) + '"><i class=i-file></i><span>' + esc(baseName(x.file)) + "</span></button>" : "") + (copyOf(job, x.id) ? " " + copyBtn(copyOf(job, x.id)) : "") + "</td><td>" + dShort(x.date) + '</td><td class="num">' + C(paperAmt(job, x)) + '</td><td><button class="btn btn-ico" type="button" data-editsigned="' + x.id + '" title="Open, edit or delete" aria-label="Open, edit or delete ' + esc(x.no) + '"><i class=i-edit></i></button></td></tr>';
     sums.forEach(function (s, i) { rows += W("pr-s" + (i < sums.length - 1 ? " pr-j" : ""), '<div class="pr-pv"><span>Includes the provisional sum "' + esc(s.d) + '"</span><b>' + C(s.amt) + "</b>" + [["Drawn", s.drawn], ["Handed back", s.back], ["Waiting for the client's yes", s.wait], [s.left < -0.005 ? "Over" : "Left", Math.abs(s.left), s.left < -0.005]].filter(function (p) { return p[1] > 0.005; }).map(function (p) { return "<span>" + p[0] + "</span><span" + (p[2] ? ' class="bad-text"' : "") + ">" + C(p[1]) + "</span>"; }).join("") + "</div>", "", ""); });
   });
-  var loose = jl().filter(function (l) { return l.g === "change" && isYes(l) && (!l.prov || handsBack(l)) && !l.vo && !l.nc; });
+  var loose = jl().filter(function (l) { return l.g === "change" && isYes(l) && (!l.prov || handsBack(l)) && !l.vo && !l.nc && !l.direct; });
   rows += loose.map(function (l) { return W("", "<b>" + esc(l.n) + '</b><div class="small">Approved change, not on a paper yet' + (l.yes && l.yes.how ? " &middot; " + esc(l.yes.how) : "") + "</div>", l.yes ? dShort(l.yes.date) : "", C(linePrice(l))); }).join("");
   rows += cn.map(function (l) { return W("", "<b>" + esc(l.n) + "</b>", l.yes ? dShort(l.yes.date) : "", C(linePrice(l))); }).join("");
+  if (Math.abs(t.directPap) > 0.005) rows += W("", "<b>Client pays direct</b>" + '<div class="small">On the papers above. The client pays the supplier, so we do not bill it.</div>', "", C(-t.directPap));
   return head("Client price", "Where it comes from, before GST, in " + esc(PC(job))) + (CM().signed.length ? "" : '<div class="w1-ask">No signed paper yet. Add the signed quotation: its lines are typed or pasted, and the amount is their sum.</div>') + '<div class="table-wrap"><table class="pr-t"><tr><th>Source</th><th>Date</th><th class="num">Amount</th><th></th></tr>' + rows +
     W("pr-tot", "Client price now", "", C(t.budget)) + (isForeign(PC(job)) ? W("pr-q", "In " + esc(HC()) + " at " + J(job).rate, "", money(inHome(t.budget, job))) : "") +
-    (t.extraWait || (t.allow && t.allowWait) ? W("pr-h", 'Waiting for the client\'s yes <span class="small">not in the price above</span>', "", "") : "") +
-    (t.extraWait ? W("pr-q", "Changes that would add to the price", "", C(t.extraWait)) : "") + (t.allow && t.allowWait ? W("pr-q", "Drawn from a provisional sum, no change to the price", "", C(t.allowWait)) : "") + "</table></div>" +
+    (t.extraWait || t.optWait || (t.allow && t.allowWait) ? W("pr-h", 'Waiting for the client\'s yes <span class="small">not in the price above</span>', "", "") : "") +
+    (t.extraWait ? W("pr-q", "Changes that would add to the price", "", C(t.extraWait)) : "") + (t.optWait ? W("pr-q", "Optional lines", "", C(t.optWait)) : "") + (t.allow && t.allowWait ? W("pr-q", "Drawn from a provisional sum, no change to the price", "", C(t.allowWait)) : "") + "</table></div>" + copyRest(job) +
     '<div class="row-actions"><button class="btn btn-sm' + (loose.length ? "" : " btn-primary") + '" type="button" data-signed="new"><i class=i-plus></i>Add a signed quotation</button><button class="btn btn-sm' + (loose.length ? " btn-primary" : "") + '" type="button" data-signed="vo"><i class=i-plus></i>Add a variation order</button></div>';
+}
+
+/* ---------- fixed copies: a paper as it was sent or signed that day ----------
+   The paper on this page is the working record. Its copy keeps the lines, the sum, the PDF, and our cost and margin of that day. A copy never moves:
+   a correction with a reason is added behind it, and when lines come or go the copy is cancelled and a new one is made. */
+function copiesOf(k) { return (D.copies || {})[k] || []; }
+function copyOf(k, pid) { return copiesOf(k).filter(function (c) { return c.how === "signed" && c.paper === pid && !c.cancelled; }).pop() || null; }
+/* our cost of a line on that day: null when it is not known, or not ours */
+function copyCost(l) {
+  if (!l || l.direct) return null; if (l.own) return 0; var o = takesOff(l) && l.of ? itemById(l.of) : null, c = o ? copyCost(o) : lineCost(l);
+  return o ? (c === null ? null : c ? -c : 0) : c === null && isCredit(l) ? 0 : c;
+}
+function copyItem(l) { var N = function (x) { return typeof x === "number" ? x : null; }, p = linePrice(l); return { id: l.id, item: l.id, kind: l.ck || "line", sec: l.sec || "", d: l.n, desc: l.desc || "", qty: N(l.qn), unit: l.unit || "", times: N(l.times), pp: !!l.pp, svc: l.pp ? svcOf(l) : null, price: N(l.unitPrice), amt: typeof p === "number" ? p : 0, full: N(l.full), pct: isPct(l) ? N(l.pct) : null, direct: !!l.direct, of: l.of || "", cost: copyCost(l) }; }
+function cyLines(k, p) {
+  if (isVO(p)) return voItems(k, p).map(copyItem);
+  if (!(p.lines || []).length) return p.amt ? [{ id: p.id + "-all", item: "", kind: "line", sec: "", d: p.what || "The whole paper", desc: "", qty: null, unit: "", times: null, pp: false, svc: null, price: null, amt: p.amt, full: null, pct: null, direct: false, of: "", cost: null }] : [];
+  return p.lines.map(function (x) { var l = x.item ? itemById(x.item) : null, N = function (y) { return typeof y === "number" ? y : null; }; return { id: x.id, item: x.item || "", kind: x.kind || "line", sec: x.sec || "", d: x.d || "", desc: l ? l.desc || "" : "", qty: N(x.qty), unit: x.unit || "", times: N(x.times), pp: !!x.pp, svc: N(x.svc), price: N(x.price), amt: x.amt || 0, full: l ? N(l.full) : null, pct: l && isPct(l) ? N(l.pct) : null, direct: !!(l && l.direct), of: "", cost: copyCost(l) }; });
+}
+/* the sum of the paper, then our cost and margin on it. A line the client pays direct, an optional line and a sum set aside are in neither; 1 cost that is not known leaves the margin open */
+function copySums(k, ls, rate) {
+  var on = ls.filter(function (x) { return x.kind !== "opt"; }), ours = on.filter(function (x) { return x.kind !== "prov" && !x.direct; }), had = ours.filter(function (x) { return typeof x.cost === "number"; }), cost = had.length ? r2(sum(had, function (x) { return x.cost; })) : null;
+  return { sum: r2(sum(on, function (x) { return x.amt || 0; })), cost: cost, margin: ours.length && had.length === ours.length ? r2(r2(sum(ours, function (x) { return x.amt || 0; }) * (rate || PR(k))) - cost) : null };
+}
+function copyFile(f) { return /^m\//.test(f || "") ? f : ""; }
+function makeCopy(k, o, ls) { if (!canMoney() || !ls.length) return null; var c = Object.assign({ id: nid("cy"), paper: "", cur: PC(k), rate: PR(k), lines: ls, file: "", fix: [], cancelled: null }, o); Object.assign(c, copySums(k, ls, c.rate)); if (!D.copies) D.copies = {}; (D.copies[k] = D.copies[k] || []).push(c); return c; }
+/* old: the copy it takes the place of. Our cost, and the rate of exchange, stay those of the day it was signed */
+function signCopy(k, p, id, old) {
+  var was = old ? copyNow(old) : [], none = was.length > 0 && was.every(function (x) { return typeof x.cost !== "number"; }), ls = cyLines(k, p);
+  ls.forEach(function (x) { var w = was.filter(function (y) { return y.id === x.id; })[0]; if (w) x.cost = w.cost; else if (none) x.cost = null; });
+  return makeCopy(k, { id: id || nid("cy"), kind: isVO(p) ? "vo" : "quotation", how: "signed", no: p.no, date: p.date, paper: p.id, file: copyFile(p.file), rate: (old && old.rate) || PR(k) }, ls);
+}
+/* a paper that was signed before there were copies gets one before its first change, as it stands. Our cost of that day is not known. Its id comes from the paper, so 2 pages make the same copy */
+function keepCopy(k, p) {
+  if (!canMoney() || !p || copyOf(k, p.id)) return; var n = copiesOf(k).filter(function (c) { return c.paper === p.id; }).length + 1;
+  makeCopy(k, { id: p.id + "-copy-" + n, kind: isVO(p) ? "vo" : "quotation", how: "signed", no: p.no, date: p.date, paper: p.id, file: copyFile(p.file) }, cyLines(k, p).map(function (x) { x.cost = null; return x; }));
+}
+/* the copy as it counts today: the last correction of a line stands in its place */
+function copyNow(c) { return c.lines.map(function (x) { return (c.fix || []).reduce(function (a, f) { return f.line === x.id ? f.new : a; }, x); }); }
+/* the parts of a line that make its sum. The words of a quotation line are its own; a change line keeps the words it was signed with */
+var COPYF = ["kind", "qty", "unit", "times", "pp", "svc", "price", "amt", "direct", "full"];
+function copyDiff(a, b, vo) { var v = function (x) { return x === undefined || x === "" ? null : x; }; return COPYF.concat(vo ? [] : ["d", "sec"]).some(function (f) { return f !== "svc" || (a.pp && b.pp) ? v(a[f]) !== v(b[f]) : false; }); }
+/* does this paper still have the lines of its copy, under the same number, date and file? */
+function copyStands(k, c, p, cur) { var ids = function (a) { return a.map(function (x) { return x.id; }).sort().join(); }; return c.no === p.no && c.date === p.date && ids(c.lines) === ids(cur) && (!c.file || c.file === copyFile(p.file)); }
+/* brings the copies of a job in line with its papers after a person changed 1 with a reason. only: 1 item, whose line was corrected. mend: after 2 changes were put together, where 2 windows of 1 person may write the same correction: then it has the same id */
+function copySync(k, why, only, mend) {
+  if (!canMoney()) return; var at = nowStamp();
+  copiesOf(k).filter(function (c) { return c.how === "signed" && !c.cancelled; }).forEach(function (c) {
+    var p = paperOf(k, c.paper), cur = p ? cyLines(k, p) : []; if (only && !cur.some(function (x) { return x.item === only; })) return;
+    /* 1 copy counts for each paper, also when 2 people changed it at once */
+    if (!p || (!only && (!copyStands(k, c, p, cur) || copyOf(k, p.id) !== c))) { c.cancelled = { who: state.who, at: at, why: why }; if (p && !copyOf(k, p.id)) signCopy(k, p, "", c); return; }
+    if (!c.file) c.file = copyFile(p.file);
+    copyNow(c).forEach(function (x) {
+      var y = cur.filter(function (z) { return z.id === x.id; })[0]; if (!y || (only && y.item !== only) || !copyDiff(x, y, isVO(p) && !only)) return;
+      y.cost = x.cost; /* a correction says nothing about our cost: it stays that of the signing day, or not known */
+      var n = copySums(k, copyNow(c).map(function (z) { return z.id === y.id ? y : z; }), c.rate); c.fix = (c.fix || []).concat([Object.assign({ id: mend ? c.id + "-fix-" + ((c.fix || []).length + 1) : nid("cf"), line: y.id, who: state.who, at: at, why: why, new: y }, n)]);
+    });
+  });
+}
+/* after Undo: a copy that is stored stays, marked as undone, and a paper that came back has a copy again */
+function copyUndo(k) {
+  if (!canMoney() || !J(k)) return; copySync(k, "Undone");
+  copiesOf(k).forEach(function (c) { if (c.how === "sent" && !c.cancelled && !c.lines.some(function (x) { var l = itemById(x.item); return l && ((l.voOut && l.voOut.no === c.no) || papOf(l)); })) c.cancelled = { who: state.who, at: nowStamp(), why: "Undone" }; });
+  copyBack(k);
+}
+/* a paper that is back has a copy again. Its id comes from the paper, so 2 pages that do this at once make 1 copy */
+function copyBack(k) { if (canMoney() && J(k)) CM(k).signed.forEach(function (p) { var cs = copiesOf(k).filter(function (c) { return c.paper === p.id; }), n = cs.length; if (n && !copyOf(k, p.id)) signCopy(k, p, p.id + "-copy-" + (n + 1), cs[n - 1]); }); }
+function copyTag(c) { var n = (c.fix || []).length; return "As " + c.how + (n ? ", " + n + " correction" + (n === 1 ? "" : "s") : ""); }
+function copyBtn(c, words) { return '<button class="crumb pr-f" type="button" data-copy="' + c.id + '"><i class=i-lock></i><span>' + esc(words || copyTag(c)) + "</span></button>"; }
+/* the copies that no signed paper in the table shows: sent and not signed yet, or cancelled */
+function copyRest(k) {
+  var l = copiesOf(k).filter(function (c) { return !CM(k).signed.some(function (p) { return copyOf(k, p.id) === c; }); }); if (!l.length) return "";
+  return '<div class="more cy-m"><button class="crumb" type="button" data-more="1" aria-expanded="false"><i class=i-right></i>Other copies (' + l.length + ')</button><div class="form" data-morebox="1" hidden><div class="k-row">' + l.map(function (c) { return copyBtn(c, c.no + ", " + c.how + " " + dShort(c.date) + (c.cancelled ? ", cancelled" : "")); }).join("") + "</div></div></div>";
+}
+function copyDlg(id) {
+  var k = state.job, c = copiesOf(k).filter(function (x) { return x.id === id; })[0]; if (!c || !canMoney()) return;
+  var ls = copyNow(c), s = copySums(k, ls), fx = (c.fix || []).length > 0, last = fx ? c.fix[c.fix.length - 1] : c, C = function (x) { return esc((c.cur && c.cur !== HC() ? c.cur + " " : "") + money(x)); }, F = function (a, b) { return '<div class="cy-f"><span>' + a + "</span><b>" + b + "</b></div>"; };
+  var fact = function (x) { return [x.qty !== null && x.qty !== undefined ? x.qty + (x.unit ? " " + x.unit : "") + (typeof x.times === "number" ? " \u00d7 " + x.times : "") : "", x.kind === "opt" ? "optional, not in the total" : x.kind === "prov" ? "sum set aside" : "", x.direct ? "client pays direct" : "", typeof x.full === "number" ? "full price " + C(x.full) : ""].filter(Boolean).join(", "); };
+  openDlg(head((c.kind === "vo" ? "Variation order " : "Quotation ") + esc(c.no) + ", as " + c.how, (c.how === "sent" ? "Sent " : "Signed ") + dShort(c.date) + ". This copy never changes. A correction is added to it, with its reason.") +
+    (c.cancelled ? '<div class="w1-ask">Cancelled ' + dShort(String(c.cancelled.at).slice(0, 10)) + " by " + esc(PL(c.cancelled.who)) + ": " + esc(c.cancelled.why) + "</div>" : "") +
+    '<div class="table-wrap"><table class="pr-t cy-t"><tr><th>Line</th><th></th><th class="num">Amount</th></tr>' + ls.map(function (x) {
+      var old = (c.fix || []).filter(function (f) { return f.line === x.id; }), o0 = c.lines.filter(function (y) { return y.id === x.id; })[0], prev = [o0].concat(old.map(function (f) { return f.new; }));
+      return "<tr><td><b>" + esc(x.d) + "</b>" + (fact(x) ? '<div class="small">' + fact(x) + "</div>" : "") + old.map(function (f, i) { var w = prev[i]; return '<div class="small cy-o">Was ' + (w.d !== f.new.d ? "\u201c" + esc(w.d) + "\u201d, " : "") + (fact(w) ? fact(w) + ", " : "") + C(w.amt || 0) + ". Corrected " + dShort(String(f.at).slice(0, 10)) + " by " + esc(PL(f.who)) + ": " + esc(f.why) + "</div>"; }).join("") + '</td><td></td><td class="num">' + C(x.amt || 0) + "</td></tr>";
+    }).join("") + '<tr class="pr-tot"><td>Total before GST</td><td></td><td class="num">' + C(s.sum) + "</td></tr></table></div>" +
+    '<div class="cy-fs">' + F("Our cost that day", typeof last.cost === "number" ? money(last.cost) : "not known") + F("Margin that day", typeof last.margin === "number" ? money(last.margin) : "not known") + "</div>" +
+    '<div class="row-actions">' + (c.file ? '<button class="btn btn-sm" type="button" data-openfile="' + esc(c.file) + '"><i class=i-file></i>Open the PDF</button>' : "") + '<button class="btn btn-sm" type="button" data-kpi="price"><i class=i-left></i>Client price</button></div>');
+}
+/* a percentage of lines that are all gone is 0. One of them with no price yet: not known */
+function pctNow(l, wait) { var n = pctSum(l, wait); return n === null && !(l.pctOf || []).some(function (id) { var x = itemById(id); return x && isCounted(x); }) ? 0 : n; }
+/* a change line that is proposed, agreed or signed: it is not proposed again */
+function stands(y) { return y.st !== "dropped" || holds(y); }
+/* a signed line that followed our cost, or a percentage of others: what it would be today, less the difference lines it has already */
+function movedLines(k) {
+  return jl(k).filter(function (l) { return inPaper(l) && !l.nc && l.st !== "dropped" && typeof l.price === "number" && ((l.follow && typeof l.markup === "number") || (isPct(l) && typeof l.pct === "number")); }).map(function (l) {
+    var c = isPct(l) ? null : lineCost(l), now = isPct(l) ? pctNow(l) : c === null ? null : withMarkup(c / PR(k), l.markup); if (now === null) return null;
+    var has = l.price + sum(jl(k).filter(function (y) { return y.of === l.id && priceOnly(y) && stands(y); }), function (y) { return linePrice(y) || 0; }), d = r2(now - has);
+    /* a change of its lines that still waits: its own difference may wait beside it */
+    if (isPct(l)) { var dw = r2(pctNow(l, true) - has); d = d * dw <= 0 ? (d ? dw : 0) : Math.abs(dw) < Math.abs(d) ? dw : d; }
+    return { l: l, was: l.price, now: now, d: d };
+  }).filter(function (x) { return x && Math.abs(x.d) > 0.005; });
+}
+/* more of a line is the same kind of line. Optional is not a kind: the client agreed to it */
+function sameKind(y, l) { if (l.direct) y.direct = true; if (l.mkRule || catRule(l.cat)) y.mkRule = l.mkRule || catRule(l.cat); return y; }
+/* the difference as its own line, for the next variation order. The cost is on the signed line already */
+function diffLine(x) {
+  var l = x.l, y = newItem(l.job, { n: "Difference: " + l.n, sec: l.sec || "", cat: l.cat || "", ck: "more", of: l.id, price: x.d, basis: "price", own: !!l.own, ov: 0 }); sameKind(y, l);
+  hist(y, "Added for the difference on a signed line"); var fd = D.items.filter(function (z) { return z.st === "dropped"; })[0]; D.items.splice(fd ? D.items.indexOf(fd) : D.items.length, 0, y); return y;
+}
+function movedDlg() {
+  var k = state.job, ms = movedLines(k); if (!ms.length || !canMoney()) return;
+  formDlg("Signed lines with a new sum", "The signed price stands. Tick a line to put its difference on the next variation order.", [{ k: "ids", label: "Difference", type: "checks", options: ms.map(function (x) { return [x.l.id, x.l.n + ", " + cp(x.was, k) + " when signed", true, (x.d > 0 ? "+" : "") + cp(x.d, k)]; }) }], "Add the lines", function (v) {
+    if (!v.ids.length) return "Tick at least 1 line."; save(); ms.filter(function (x) { return v.ids.indexOf(x.l.id) >= 0; }).forEach(diffLine);
+    closeDlg(); renderAll(); toast(v.ids.length + " change line" + (v.ids.length === 1 ? "" : "s") + " added, waiting for the client's yes.");
+  });
+}
+/* ---------- a new guest number: the lines that count guests, with their old and new sums. A person accepts; nothing moves by itself ---------- */
+function guestLog(j, old) {
+  var n = 0, W = function (x) { return hasN(x) ? String(x) : "none"; }, say = function (what, a, b) { if (W(a) !== W(b)) { jlog(j, what + " changed from " + W(a) + " to " + W(b)); n++; } };
+  say("Guests", old.guests, j.guests);
+  (j.dates || []).forEach(function (d) { var o = old.dates.filter(function (x) { return x.id === d.id; })[0] || {}, nm = [dShort(d.start), d.city].filter(Boolean).join(" "); say("Guests of " + nm, o.guests, d.guests); say("Guests guaranteed to the venue, " + nm + ",", o.gmin, d.gmin); });
+  return n;
+}
+/* each line whose quantity is not the guest number it follows. have: with what its change lines add already. q: its own number then */
+function guestGaps(k) {
+  var all = jl(k);
+  return all.map(function (l) {
+    if (!l.guestsOf || l.nc || takesOff(l) || l.st === "dropped" || typeof l.qn !== "number" || !(l.qn > 0) || takerOf(l.id)) return null;
+    var n = guestN(k, l.guestsOf), have = r2(l.qn + sum(all.filter(function (y) { return y.of === l.id && y.ck === "more" && stands(y) && typeof y.qn === "number"; }), function (y) { return y.qn; })); if (n === null || n === have) return null;
+    var lk = isLocked(l), p = linePrice(l), tm = (typeof l.times === "number" ? l.times : 1) * (1 + svcOf(l) / 100), u = typeof p !== "number" ? null : typeof l.unitPrice === "number" && Math.abs(unitTotal(l) - p) < 0.005 ? l.unitPrice : r2(p / l.qn / tm), S = function (q) { return u === null ? null : qtySum(u, q, l.times, svcOf(l)); };
+    /* a line with options has typed prices, and fewer guests inside a sum set aside is a new sum for the whole line: a person types these */
+    var g = { l: l, n: n, have: have, lk: lk, u: u, was: lk && typeof p === "number" ? r2(p + sum(all.filter(function (y) { return y.of === l.id && y.ck === "more" && stands(y); }), function (y) { return linePrice(y) || 0; })) : p, d: lk ? S(n - have) : null, q: r2(l.qn + n - have), now: null, hand: hasOpts(l) || (lk && !!l.prov) }; if (!lk) { g.now = S(g.q); if (!(g.q > 0)) g.hand = true; }
+    /* our cost with the new number. A line that is agreed gets the share of the extra guests on its change line. typed: a person typed it as 1 sum */
+    var c0 = lineCost(l), c1 = noSup(l) || c0 === null ? null : !lk ? guestCost(l, g.q) : n > have ? r2(c0 / l.qn * (n - have)) : null;
+    g.cost = c1 === null || (!lk && Math.abs(c1 - c0) < 0.005) || (lk && c1 < 0.005) ? null : { was: c0, now: c1, typed: hasN(l.ov) };
+    return guestSet(g, !!g.cost && !g.cost.typed);
+  }).filter(Boolean);
+}
+/* the new sum of a line, with our cost moving along or not */
+function guestSet(g, moves) {
+  var l = g.l, p = linePrice(l); g = Object.assign({}, g, { moves: moves }); if (g.lk) return g;
+  g.auto = !g.hand && (l.priceAuto || l.follow) && typeof l.markup === "number";
+  if (g.auto) { var c = moves && g.cost ? g.cost.now : lineCost(l); g.now = c === null ? null : withMarkup(c / PR(l.job), l.markup); }
+  g.d = typeof g.now === "number" && typeof p === "number" ? r2(g.now - p) : null; return g;
+}
+/* our cost with n guests: the cost lines that stood at the old number move along, and so does a typed cost */
+function guestCost(l, n) {
+  if (hasN(l.ov)) return r2(l.ov / l.qn * n);
+  return lineCost(Object.assign({}, l, { costs: l.costs.map(function (q) { return guestLine(l, q) ? Object.assign({}, q, { qty: n }) : q; }) }));
+}
+function guestLine(l, q) { return !q.deleted && q.qty === l.qn && q.unit !== "lot"; }
+/* the percentage lines on these lines: what each one was, and what it is with d more on its lines. One that is not on a signed paper follows what counts now, so not a change line that waits */
+function guestPct(k, gs) {
+  return jl(k).filter(function (o) { return isPct(o) && typeof o.pct === "number" && o.st !== "dropped"; }).map(function (o) {
+    var pap = inPaper(o), plus = {}; gs.forEach(function (g) { if (pap || !g.lk) plus[g.l.id] = g.d || 0; }); var was = pctOn(o), now = pctOn(o, false, plus);
+    return was === null || now === was ? null : { l: o, pap: pap, was: !pap ? linePrice(o) : r2(linePrice(o) + sum(jl(k).filter(function (y) { return y.of === o.id && priceOnly(y) && stands(y); }), function (y) { return linePrice(y) || 0; })), d: r2(pctCut(now, o.pct) - pctCut(was, o.pct)) };
+  }).filter(Boolean);
+}
+function guestAsk(k) {
+  var gs = guestGaps(k); if (!gs.length) return ""; if (canMoney()) { guestDlg(k); return ""; }
+  return " " + gs.length + " line" + (gs.length === 1 ? " counts" : "s count") + " another number of guests: a person who sees client prices accepts the new sums.";
+}
+function guestBar(k) {
+  var gs = guestGaps(k), n = gs.length; if (!n) return "";
+  return '<div class="gn-bar small"><span>' + n + " line" + (n === 1 ? " counts" : "s count") + " another number of guests than the job.</span>" + (canMoney() ? '<button class="crumb small" type="button" data-guestsum="1">See the new sums</button>' : "") + "</div>";
+}
+function guestDlg(k) {
+  var gs = guestGaps(k), ok = gs.filter(function (g) { return !g.hand; }), hand = gs.filter(function (g) { return g.hand; }), C = function (x) { return typeof x === "number" ? cp(x, k) : "no price"; }, D1 = function (x) { return typeof x === "number" ? (x > 0 ? "+" : "") + cp(x, k) : "no price"; }; if (!gs.length || !canMoney()) return;
+  var cs = ok.filter(function (g) { return g.cost; }), wt = ok.filter(function (g) { return !g.lk; }), ag = ok.filter(function (g) { return g.lk; }), GW = function (g) { return g.l.n + ", " + g.have + " to " + g.n + " guests"; };
+  /* the list and the save ask the same 2 routines: the lines that are ticked, with our cost as ticked, and the percentages on them */
+  var take = function (ids, cst) { return ok.map(function (g) { return guestSet(g, cst.indexOf(g.l.id) >= 0); }).filter(function (g) { return ids.indexOf(g.l.id) >= 0; }); }, ID = function (g) { return g.l.id; };
+  var most = guestPct(k, take(ok.map(ID), cs.map(ID))).concat(guestPct(k, take(ok.map(ID), []))).concat(ok.reduce(function (o, g) { return o.concat(guestPct(k, [g])); }, [])), ps = most.filter(function (p, i) { return most.findIndex(function (q) { return q.l === p.l; }) === i; }), fix = ps.filter(function (p) { return p.pap; }), run = ps.filter(function (p) { return !p.pap; });
+  var rows = function (ids, cst) {
+    var all = take(ok.map(ID), cst), px = guestPct(k, take(ids, cst)), G = function (g) { return all.filter(function (x) { return x.l === g.l; })[0]; }, dp = function (p) { return (px.filter(function (q) { return q.l === p.l; })[0] || { d: 0 }).d; };
+    return { ids: wt.map(function (g) { return C(g.was) + " to " + C(G(g).now); }), chg: ag.map(function (g) { return D1(g.d); }).concat(fix.map(function (p) { return D1(dp(p)); })), run: run.map(function (p) { return esc(p.l.n) + ": " + esc(C(p.was)) + " to " + esc(C(r2(p.was + dp(p)))); }).join("<br>") };
+  };
+  var F = [], T0 = rows(ok.map(ID), cs.filter(function (g) { return g.moves; }).map(ID));
+  if (wt.length) F.push({ k: "ids", label: "New sum", type: "checks", options: wt.map(function (g, i) { return [g.l.id, GW(g), true, T0.ids[i]]; }) });
+  if (ag.length || fix.length) F.push({ k: "chg", label: "Agreed already: the difference is a change line, waiting for the client's yes", type: "checks", options: ag.map(function (g) { return [g.l.id, GW(g) + ", now " + C(g.was)]; }).concat(fix.map(function (p) { return [p.l.id, p.l.n + ", now " + C(p.was)]; })).map(function (o, i) { return o.concat(true, T0.chg[i]); }) });
+  if (cs.length) F.push({ k: "cst", label: "Our cost moves along, as an estimate", type: "checks", options: cs.map(function (g) { return [g.l.id, g.l.n, g.moves, g.lk ? "+" + money(g.cost.now) : money(g.cost.was) + " to " + money(g.cost.now)]; }) });
+  if (run.length) F.push({ k: "run", type: "out", label: "Moves with them", value: T0.run });
+  if (hand.length) F.push({ k: "hand", type: "out", label: "Change these by hand", value: hand.map(function (g) { return esc(g.l.n) + ": " + g.have + " to " + g.n + " guests"; }).join("<br>") });
+  formDlg("New guest number", "Nothing changes until you accept. Check the venue's minimum first.", F, "Accept the new sums", function (v) {
+    var tk = (v.ids || []).concat(v.chg || []), on = take(tk, v.cst || []); if (!on.length) return ok.length ? "Tick at least 1 line, or press Not now." : "Change these lines by hand.";
+    save(); var nc = 0, fx = guestPct(k, on);
+    on.forEach(function (g) {
+      var l = g.l;
+      if (g.lk) { nc++; guestChange(g); return; }
+      var was = l.qty, fcts = yesFacts(l), moved = 0; if (g.moves) { if (hasN(l.ov)) { l.ov = g.cost.now; l.est = true; moved++; } l.costs.forEach(function (q) { if (guestLine(l, q)) { q.qty = g.q; moved++; } }); }
+      l.qn = g.q; l.qty = qtyText(l); hist(l, "New guest number accepted", was, l.qty); if (moved) hist(l, "The cost moved with the number of guests"); if (!g.auto && typeof g.now === "number") { l.basis = "unit"; l.unitPrice = g.u; l.price = unitTotal(l); } choiceMoved(l, fcts);
+    });
+    fx.forEach(function (p) { if (p.pap && tk.indexOf(p.l.id) >= 0 && Math.abs(p.d) > 0.005) { nc++; diffLine(p); } });
+    closeDlg(); renderAll(); toast("New sums saved." + (nc ? " " + nc + " change line" + (nc === 1 ? " waits" : "s wait") + " for the client's yes." : ""));
+  });
+  /* the sums follow the ticks */
+  dlg.querySelector(".form").addEventListener("change", function () {
+    var V = function (key) { var f = F.filter(function (x) { return x.k === key; })[0]; return f ? readField(f) : []; }, r = rows(V("ids").concat(V("chg")), V("cst")), o = document.getElementById("o_run");
+    ["ids", "chg"].forEach(function (key) { r[key].forEach(function (x, i) { var el = document.getElementById("f_" + key + "_" + i), b = el && el.closest("label").querySelector("b"); if (b) b.textContent = x; }); }); if (o) o.innerHTML = r.run;
+  });
+  var no = dlg.querySelector(".form-foot [data-close]"); if (no) no.textContent = "Not now"; if (!ok.length) { var sv = dlg.querySelector("[data-formsave]"); if (sv) sv.hidden = true; }
+}
+/* the change line for more or fewer guests. More guests carry their share of our cost, as an estimate, when that is ticked; with fewer our cost stands until the supplier agrees */
+function guestChange(g) {
+  var l = g.l, d = r2(g.n - g.have), c = d > 0 && !noSup(l) ? lineCost(l) : null, mv = !!g.moves && !!g.cost;
+  var y = newItem(l.job, { n: (d > 0 ? "More guests: " : "Fewer guests: ") + l.n, sec: l.sec || "", cat: l.cat || "", ck: "more", of: l.id, qn: d, unit: l.unit || "guests", times: l.times, tw: l.tw || "", basis: g.u === null ? "price" : "unit", unitPrice: g.u, pp: !!l.pp, svc: l.pp ? svcOf(l) : null, price: g.d, own: !!l.own, ov: d < 0 ? 0 : c === null ? null : mv ? g.cost.now : 0, est: mv });
+  sameKind(y, l); hist(y, "Added for the new guest number: " + g.have + " to " + g.n); var fd = D.items.filter(function (z) { return z.st === "dropped"; })[0]; D.items.splice(fd ? D.items.indexOf(fd) : D.items.length, 0, y); return y;
+}
+/* ---------- the number of a paper: given out by the database, so 2 people never get the same one ---------- */
+function noCore(n) { n = String(n || "").trim().toUpperCase(); var m = /^(BC(?:Q|VO)-\d{2}00(?:1[0-2]|[1-9])\d{2})(?!\d)/.exec(n); return m ? m[1] : n.replace(/\s+\(?V\d+\)?$/, ""); }
+/* the job that has this number already, or "" */
+function noUsed(k, no, vo) {
+  var n = noCore(no), hit = "", at = function (j, a) { a.forEach(function (p) { if (!hit && noCore(p.no) === n && (j !== k || isVO(p) !== vo)) hit = j; }); };
+  Object.keys(D.clientMoney).forEach(function (j) { at(j, (D.clientMoney[j] || {}).signed || []); }); Object.keys(D.copies || {}).forEach(function (j) { at(j, D.copies[j]); });
+  return hit ? no + " is used " + (hit === k ? "for a " + (vo ? "quotation" : "variation order") + " of this job" : "on " + ((J(hit) || {}).short || "another job")) + " already. Type another number." : "";
+}
+function nextNoBtn(kind, box) { return LIVE.rpc && canMoney() ? '<button class="crumb small nx" type="button" data-nextno="' + kind + '" data-nxbox="' + box + '">Use the next number</button>' : ""; }
+var NO_WHY = { no_start: "The app does not know our last number yet. An Admin types it under Settings, Rules.", no_left: "All 50 numbers of this month are used. Type a number by hand.", no_job: "Save the job first.", not_allowed: "Numbers are for people who see client prices." };
+function nextNo(b) {
+  if (b.disabled) return; var el = document.getElementById(b.dataset.nxbox); b.disabled = true; err("");
+  LIVE.rpc("next_no", { kind: b.dataset.nextno, job: state.job }).then(function (r) {
+    if (!el || !el.isConnected) { toast(r.no + " was given. It is used up now.", true); return; } el.value = r.no; b.hidden = true; el.focus();
+  }).catch(function (e) { b.disabled = false; var m = String((e && e.message) || ""), w = Object.keys(NO_WHY).filter(function (x) { return m.indexOf(x) >= 0; })[0]; err(NO_WHY[w] || "No number came back. Check the internet, or type the number by hand."); });
 }
 
 /* ---------- a signed paper: a quotation typed or pasted as lines, or a variation order of approved changes ---------- */
@@ -5046,7 +5474,8 @@ function sigHold(y, d) {
   d.covers.forEach(function (id) {
     var l = itemById(id); if (!l || !canQuo(l)) return;
     var p = linePrice(l) || 0, ln = { id: nid("pl"), sec: l.sec || "", d: l.n, kind: "line", qty: l.qn, times: typeof l.times === "number" ? l.times : null, unit: l.unit || "", price: l.unitPrice, pp: !!l.pp, svc: l.pp ? (typeof l.svc === "number" ? l.svc : D.settings.svcRate) : null, amt: 0, item: l.id };
-    if (typeof l.qn !== "number" || typeof l.unitPrice !== "number" || Math.abs((plTotal(ln) || 0) - p) > 0.005) { ln.qty = ln.times = ln.svc = null; ln.unit = ""; ln.pp = false; ln.price = p; }
+    if (l.qn > 0 && (typeof l.unitPrice !== "number" || Math.abs((plTotal(ln) || 0) - p) > 0.005)) ln.price = unitFor(ln, p);   /* the number of guests stays on the paper */
+    if (typeof l.qn !== "number" || typeof ln.price !== "number" || Math.abs((plTotal(ln) || 0) - p) > 0.005) { ln.qty = ln.times = ln.svc = null; ln.unit = ""; ln.pp = false; ln.price = p; }
     ln.amt = p; y.lines.push(ln); l.g = "signed"; l.paper = y.id; l.price = p; l.preYes = true; l.prov = ""; delete l.voOut; hist(l, "Put on signed quotation " + y.no);
   });
 }
@@ -5063,7 +5492,7 @@ function signedForm(sid, pre) {
   if (!canMoney()) { toast(NO_PAPER, true); return; }
   var x = sid === "new" ? null : paperOf(state.job, sid); pre = pre || {};
   var S = function (n) { return n === null || n === undefined ? "" : String(n); };
-  sigDraft = x ? { id: x.id, isNew: false, wasNo: x.no, kind: x.kind || "quotation", no: x.no, what: x.what || "", date: x.date, file: x.file || "", paste: "", showPaste: false,
+  sigDraft = x ? { id: x.id, isNew: false, wasNo: x.no, kind: x.kind || "quotation", why: "", no: x.no, what: x.what || "", date: x.date, file: x.file || "", paste: "", showPaste: false,
       lines: (x.lines || []).map(function (ln) { return sigLine({ id: ln.id, sec: ln.sec || "", d: ln.d, kind: ln.kind, qty: S(ln.qty), times: S(ln.times), unit: ln.unit || "", price: S(ln.price), pp: !!ln.pp, svc: typeof ln.svc === "number" ? ln.svc : null, item: ln.item || "" }); }),
       covers: voItems(state.job, x).map(function (l) { return l.id; }) }
     : { id: "", isNew: true, kind: pre.kind ? pre.kind : CM().signed.some(function (p) { return !isVO(p); }) && !pre.no ? "vo" : "quotation", no: pre.no || "", what: "", date: pre.date || TODAY(), file: pre.file || "", paste: "", showPaste: false, lines: [sigLine()], covers: jl().filter(canPut).map(function (l) { return l.id; }) };
@@ -5076,8 +5505,8 @@ function renderSigned(focus) {
   var html = head(d.isNew ? (vo ? "Add a variation order" : "Add a signed quotation") : (vo ? "Variation order " : "Signed quotation ") + esc(d.no), vo ? "Tick the changes the client approved after signing." : "Type the lines, or paste them. Each line becomes a confirmed item on the quotes table.") +
     '<div class="form" data-sigform="1"><div class="g" style="--c:4">' +
     '<div class="field"><label for="sg_kind">What it is</label><select class="inp" id="sg_kind"' + (d.isNew ? "" : " disabled") + ">" + optsHtml([["quotation", "Signed quotation"], ["vo", "Variation order"]], d.kind) + "</select></div>" +
-    I("no", "Number *", d.no, "text", "As printed on the paper") + I("date", "Signed on *", d.date, "date") + '<div class="field"><label for="sg_file">Signed file</label><input class="inp" id="sg_file" type="file" style="padding-top:5px">' + (d.file ? '<span class="hint">Now: ' + esc(baseName(d.file)) + "</span>" : "") + "</div>" +
-    I("what", "What it is for, who signed", d.what, "text", "", "w4") + "</div>";
+    I("no", "Number *", d.no, "text", "As printed on the paper").replace(/<\/div>$/, (d.isNew && !d.no ? nextNoBtn(vo ? "vo" : "quotation", "sg_no") : "") + "</div>") + I("date", "Signed on *", d.date, "date") + '<div class="field"><label for="sg_file">Signed file</label><input class="inp" id="sg_file" type="file" style="padding-top:5px">' + (d.file ? '<span class="hint">Now: ' + esc(baseName(d.file)) + "</span>" : "") + "</div>" +
+    I("what", "What it is for, who signed", d.what, "text", "", "w4") + (d.askWhy ? I("why", "Reason for the change *", d.why, "text", "Typing mistake", "w4") : "") + "</div>";
   if (vo) {
     var opts = jl().filter(function (l) { return canPut(l) || d.covers.indexOf(l.id) >= 0; });
     html += '<div class="w1-part">Approved changes on this paper ' + itip("The client price is " + esc(cp(totals().budget)) + " now, with these changes counted already. This paper does not add them again.") + "</div>" + (opts.length ? '<div class="w2-team w2-col">' + opts.map(function (l) { return '<label class="tick"><input type="checkbox" data-sgcov="' + l.id + '"' + (d.covers.indexOf(l.id) >= 0 ? " checked" : "") + "> " + esc(l.n) + ' <span class="small">' + esc(cp(linePrice(l) || 0)) + (l.ck ? ", " + esc(ckText(l)) : "") + "</span></label>"; }).join("") + "</div>" : '<div class="v9b-none">No approved change is waiting for a paper. A change shows here once the client says yes.</div>');
@@ -5104,7 +5533,7 @@ function renderSigned(focus) {
 function readSigned() {
   var d = sigDraft; if (!d || !dlg.querySelector("[data-sigform]")) return;
   var g = function (k) { var el = document.getElementById("sg_" + k); return el ? el.value.trim() : null; };
-  ["no", "date", "what"].forEach(function (k) { var x = g(k); if (x !== null) d[k] = x; });
+  ["no", "date", "what", "why"].forEach(function (k) { var x = g(k); if (x !== null) d[k] = x; });
   var kd = g("kind"); if (kd && d.isNew) d.kind = kd;
   var fn = fileName(document.getElementById("sg_file")); if (fn) d.file = fn + " (uploaded " + dShort(TODAY()) + ")";
   var pt = document.getElementById("sg_paste"); if (pt) d.paste = pt.value;
@@ -5135,11 +5564,19 @@ function sigParse(text) {
   });
   return out;
 }
+/* does this save change what was signed: a line, its sum, the number, the date, the changes on it, or a file that was there */
+function sigMoved(d, old, lines) {
+  if (d.no !== old.no || d.date !== old.date || (copyFile(old.file) && d.file !== old.file)) return true;
+  if (isVO(old)) return voItems(state.job, old).map(function (l) { return l.id; }).sort().join() !== d.covers.slice().sort().join();
+  var S = function (n) { return n === null || n === undefined ? "" : String(n); };
+  return lines.length !== (old.lines || []).length || lines.some(function (x) { var o = (old.lines || []).filter(function (z) { return z.id === x.id; })[0]; return !o || x.d !== o.d || x.sec !== (o.sec || "") || (x.unit || "") !== (o.unit || "") || !!x.pp !== !!o.pp || ["qty", "times", "price"].some(function (f) { return x.kind === "prov" && f !== "price" ? false : sigNum(x[f]) !== sigNum(S(o[f])); }); });
+}
 function saveSigned() {
   if (!canMoney()) return err(NO_PAPER);
   readSigned(); var d = sigDraft, job = state.job, cm = CM(), vo = d.kind === "vo", old = d.isNew ? null : paperOf(job, d.id);
   if (!d.no) return err("Fill in: Number."); if (!d.date) return err("Fill in: Signed on.");
   if (cm.signed.some(function (p) { return p !== old && String(p.no).toLowerCase() === d.no.toLowerCase(); })) return err("This job already has a signed paper numbered " + d.no + ".");
+  var used = !old || noCore(old.no) !== noCore(d.no) ? noUsed(job, d.no, vo) : ""; if (used) return err(used);
   var lines = vo ? [] : d.lines.filter(function (x) { return x.d || x.price !== "" || x.qty !== ""; });
   if (!vo && old) d.covers = [];
   var twice = vo ? null : sigTwice(lines, d); if (twice) return err('"' + twice.d + '" is on the quotes table already, with a yes from the client. ' + (old ? "Take this line away and put the item on a variation order" : "Tick it above and take the typed line away") + ", or it counts twice. If it is a different item, give it another name.");
@@ -5163,13 +5600,17 @@ function saveSigned() {
     if (gi && gone[g].kind === "opt" && isYes(gi)) return err('The client said yes to the optional line "' + gone[g].d + '", so it stays on the paper. Undo the yes on the item first.');
     if (gone[g].kind === "prov" && jl(job).some(function (l) { return l.prov === gone[g].id; })) return err('Items draw from the provisional sum "' + gone[g].d + '". Point them at another sum first.');
   }
-  save();
+  var off0 = !old ? "" : offHeld(job, vo ? voItems(job, old).filter(function (l) { return d.covers.indexOf(l.id) < 0; }) : gone.map(function (o) { return itemById(o.item); }), vo ? old.no : null); if (off0) return err(off0);
+  if (old && !d.why && sigMoved(d, old, lines)) { d.askWhy = true; renderSigned("#sg_why"); err("Write the reason. The copy keeps what was signed."); return; }
+  /* signing fixes the price: what follows our cost or other lines stands from here on. What was on this paper keeps the price it was signed at, also under another number or date */
+  var onVo = old && vo ? voItems(job, old).map(function (l) { return l.id; }) : [], at = {}; if (vo) d.covers.forEach(function (id) { var l = itemById(id); if (l) at[id] = linePrice(l) || 0; });
+  save(); if (old && (d.file !== (old.file || "") || d.what !== (old.what || "") || sigMoved(d, old, lines))) keepCopy(job, old);
   var y = old || { id: nid("p") }; Object.assign(y, { kind: d.kind, no: d.no, what: d.what, date: d.date, file: d.file });
   var made = 0;
   if (vo) {
     jl(job).forEach(function (l) { if (l.vo && (l.vo === d.no || (d.wasNo && l.vo === d.wasNo))) l.vo = ""; });
-    var ovs = d.covers.filter(function (id) { return overSum(itemById(id)); });
-    d.covers.forEach(function (id) { var l = itemById(id), ov = ovs.indexOf(id) >= 0; if (l) { if (l.vo !== d.no) hist(l, "Put on variation order " + d.no + (ov ? ", outside " + provName(l.job, l.prov) : "")); if (ov) l.prov = ""; l.vo = d.no; delete l.voOut; } });
+    var ovs = d.covers.filter(function (id) { return overSum(itemById(id)); }), anew = [];
+    d.covers.forEach(function (id) { var l = itemById(id), ov = ovs.indexOf(id) >= 0; if (l) { var isNew = onVo.indexOf(id) < 0; if (l.vo !== d.no) hist(l, "Put on variation order " + d.no + (ov ? ", outside " + provName(l.job, l.prov) : "")); if (ov) l.prov = ""; if (typeof at[id] === "number" && l.price !== at[id]) { hist(l, "Price fixed as signed on " + d.no, l.price === null || l.price === undefined ? "not set" : cp(l.price, job), cp(at[id], job)); l.price = at[id]; } l.vo = d.no; delete l.voOut; if (isNew) anew.push(l); } }); anew.forEach(function (l) { offMoves(l, null, true); });
     y.lines = [];
   } else {
     gone.forEach(function (o) { var it = o.item ? itemById(o.item) : null; if (it && it.preYes) sigLoose(it); else if (it) D.items.splice(D.items.indexOf(it), 1); });
@@ -5179,24 +5620,26 @@ function saveSigned() {
       if (prov) { ln.item = ""; return ln; }
       var it = ln.item ? itemById(ln.item) : null, facts = { n: ln.d, sec: ln.sec, qn: ln.qty, unit: ln.unit, times: ln.times, unitPrice: ln.qty !== null ? ln.price : null, pp: ln.pp, svc: ln.svc };
       if (!it) {
-        facts.cat = guessCat(ln.d); it = newItem(job, facts); made++;
+        facts.cat = guessCat(ln.d); if (catRule(facts.cat)) facts.mkRule = catRule(facts.cat); it = newItem(job, facts); made++;
         if (ln.kind === "opt") { it.opt = true; it.basis = ln.qty !== null ? "unit" : "price"; it.price = ln.amt; hist(it, "Added as an optional line of quotation " + d.no + ": waiting for the client's yes"); }
         else { it.g = "signed"; it.paper = y.id; it.basis = ln.qty !== null ? "unit" : "price"; it.price = ln.amt; it.st = "confirmed"; it.yes = { how: "Signed quotation " + d.no, date: d.date, file: "" }; it.approved = { price: ln.amt, q: "", sup: "", w: "", date: d.date }; hist(it, "Added from signed quotation " + d.no + " at " + cp(ln.amt, job)); }
         var fd = D.items.filter(function (z) { return z.st === "dropped"; })[0]; D.items.splice(fd ? D.items.indexOf(fd) : D.items.length, 0, it); ln.item = it.id;
       } else if (ln.kind === "line" || !isYes(it)) {
         /* the item takes the line's numbers only when the line itself was changed on the paper */
         var ol = old ? (old.lines || []).filter(function (z) { return z.id === ln.id; })[0] : null, same = !!ol && ["qty", "times", "unit", "price", "pp"].every(function (k) { return (ol[k] === undefined ? null : ol[k]) === ln[k]; });
-        var op = it.price; it.n = ln.d; it.sec = ln.sec; if (same) return ln;
-        Object.keys(facts).forEach(function (k) { it[k] = facts[k]; }); it.qty = qtyText(it);
-        if (!it.follow) { it.price = ln.amt; if (it.approved && ln.kind === "line") it.approved.price = ln.amt; }
-        if (op !== ln.amt && !it.follow) hist(it, "Its line on quotation " + d.no + " was corrected", op === null ? "not set" : cp(op, job), cp(ln.amt, job));
+        var op = it.price; if (!ol || ol.d !== ln.d) it.n = ln.d; if (!ol || (ol.sec || "") !== ln.sec) it.sec = ln.sec; delete facts.n; delete facts.sec; if (same) return ln;
+        /* a line that is on the paper as 1 sum says nothing about the number on the item */
+        if (ol && ln.qty === null && (ol.qty === null || ol.qty === undefined) && typeof it.qn === "number") { ["qn", "unit", "times"].forEach(function (k) { delete facts[k]; }); facts.unitPrice = unitFor({ qty: it.qn, times: it.times, pp: ln.pp, svc: ln.svc }, ln.amt); }
+        if (op !== ln.amt && isLocked(it)) fixedNow(it); Object.keys(facts).forEach(function (k) { it[k] = facts[k]; }); it.qty = qtyText(it);
+        it.price = ln.amt; fullGone(it); offMoves(it, op); if (it.approved && ln.kind === "line") it.approved.price = ln.amt;
+        if (op !== ln.amt) hist(it, "Its line on quotation " + d.no + " was corrected", op === null ? "not set" : cp(op, job), cp(ln.amt, job));
       }
       return ln;
     });
   }
-  if (!vo && !old) sigHold(y, d);
+  if (!vo && !old) sigHold(y, d); if (old) settleOff(job);
   y.amt = vo ? r2(sum(d.covers, function (id) { return linePrice(itemById(id)) || 0; })) : r2(sum(y.lines, function (ln) { return ln.kind === "opt" ? 0 : ln.amt || 0; }));
-  if (!old) cm.signed.push(y);
+  if (!old) { cm.signed.push(y); signCopy(job, y); } else copySync(job, d.why || "File added");
   sigDraft = null; closeDlg(); state.tab = "quotes"; renderAll();
   toast((vo ? "Variation order" : "Signed quotation") + " " + y.no + " saved" + (made ? ", " + made + " item" + (made === 1 ? "" : "s") + " added to the quotes table" : "") + "." + (canMoney() ? " Client price is now " + cp(totals().budget) + "." : ""));
 }
@@ -5206,31 +5649,35 @@ function deleteSigned() {
   var its = jl(job).filter(function (l) { return l.g === "signed" && l.paper === x.id; });
   if (its.some(function (l) { return l.booked || invs(l).length; })) return err("Lines of this paper are booked or have supplier invoices. Drop those items first; a paper with work started on it stays.");
   if ((x.lines || []).some(function (ln) { return ln.kind === "prov" && jl(job).some(function (l) { return l.prov === ln.id; }); })) return err("Items draw from a provisional sum on this paper. Point them at another sum first.");
+  var off0 = offHeld(job, isVO(x) ? voItems(job, x) : its, isVO(x) ? x.no : null); if (off0) return err(off0);
   if (!ask("Delete " + x.no + (sigDrop(job, x, its) > 0.005 ? "? The client price drops by " + cp(sigDrop(job, x, its), job) : "? The client price stays the same") + sigGoes(its) + ".")) return;
-  save(); jl(job).forEach(function (l) { if (l.vo === x.no) l.vo = ""; });
+  save(); keepCopy(job, x); jl(job).forEach(function (l) { if (l.vo === x.no) l.vo = ""; }); settleOff(job);
   its.forEach(function (l) { if (l.preYes) sigLoose(l); else D.items.splice(D.items.indexOf(l), 1); });
   (x.lines || []).forEach(function (ln) { var it = ln.kind === "opt" && ln.item ? itemById(ln.item) : null; if (it && !isYes(it)) D.items.splice(D.items.indexOf(it), 1); });
-  CM(job).signed.splice(CM(job).signed.indexOf(x), 1); sigDraft = null; closeDlg(); renderAll(); toast("Signed paper deleted.");
+  CM(job).signed.splice(CM(job).signed.indexOf(x), 1); copySync(job, d.why || "Paper deleted"); sigDraft = null; closeDlg(); renderAll(); toast("Signed paper deleted.");
 }
 /* ---------- the item pop-up, tab 1 ---------- */
-function signedLines(job) { return jl(job).filter(function (x) { return x.g === "signed" && x.st !== "dropped"; }); }
+/* the lines on signed papers a change can be about. To remove: also one that was dropped and that no change takes off yet */
+function signedLines(job, ck) { return jl(job).filter(function (x) { return !x.nc && onSigned(x) && (x.st !== "dropped" || (ck === "remove" && priceState(x) === "kept" && !takerOf(x.id))); }); }
 function tab1Html(l, d) {
   var v = d.v, job = d.job, locked = isLocked(l), nm = l ? sn(l) : "this item", roQ = locked && !d.fixing, hasO = d.opts.length > 0, cmn = canMoney(), nc = !!v.nc, pl = pcLab(job), HI = nc ? " hidden" : "";
+  /* a percentage has no quantity, our own fee no cost, and a line the client pays direct no cost of ours */
+  var pcL = !locked && v.how === "pct", gsL = !locked && v.how === "guest", dirL = !!v.direct, noCo = dirL || (v.how === "pct" && v.own);
   var live = d.quotes.filter(function (q) { return !q.deleted; }), pq = live.filter(function (q) { return q.id === d.pick; })[0];
   var sums = provSums(job), isOff = l && takesOff(l);
   var h = '<div class="v9b-g"><div class="g" style="--c:2">' + FI("n", "Item name", v.n, { cls: "w4", ph: "What the client is buying" }) +
     '<div class="field"><label for="f_sec">Section</label><input class="inp" id="f_sec" list="secList" value="' + esc(v.sec) + '" placeholder="Its section on the paper"><datalist id="secList">' + jobSections(job).map(function (s) { return '<option value="' + esc(s) + '">'; }).join("") + "</datalist></div>" +
     '<div class="field"><label for="f_cat">Category</label><select class="inp" id="f_cat">' + catOpts(v.cat, "Not picked") + "</select></div>" +
     FI("desc", "Description", v.desc, { cls: "w4", ph: "What is included" }) + "</div></div>";
-  h += '<div class="v9b-g"><div class="g w2-qg" style="--c:2"><div class="field"><label for="f_qty">Quantity</label><div class="inrow qtyrow"><input class="inp" id="f_qty" inputmode="decimal" value="' + esc(v.qn) + '"' + (roQ ? " readonly" : ' placeholder="1"') + '><input class="inp" id="f_qunit" value="' + esc(v.qunit) + '" placeholder="unit" aria-label="Unit, or a mixed count"' + (roQ ? " readonly" : "") + "></div></div>" +
+  h += '<div class="v9b-g"><div class="g w2-qg" style="--c:2"' + (pcL ? " hidden" : "") + '><div class="field"><label for="f_qty">Quantity</label><div class="inrow qtyrow"><input class="inp" id="f_qty" inputmode="decimal" value="' + esc(v.qn) + '"' + (roQ || gsL ? " readonly" : ' placeholder="1"') + '><input class="inp" id="f_qunit" value="' + esc(v.qunit) + '" placeholder="unit" aria-label="Unit, or a mixed count"' + (roQ || gsL ? " readonly" : "") + "></div></div>" +
     '<div class="field"><label for="f_times">Times</label><div class="inrow qtyrow"><input class="inp" id="f_times" inputmode="decimal" value="' + esc(v.times) + '" placeholder="once"' + (roQ ? " readonly" : "") + '><input class="inp" id="f_tw" value="' + esc(v.tw) + '" placeholder="days" aria-label="Times of what: days, nights, sessions"' + (roQ ? " readonly" : "") + "></div></div>" +
-    FI("unit", "Unit price" + pl, v.unitPrice, { ph: "worked out", ro: locked, cls: "mny", hide: nc }) +
+    FI("unit", (gsL ? "Price for each guest" : "Unit price") + pl, v.unitPrice, { ph: "worked out", ro: locked, cls: "mny", hide: nc }) +
     '<div class="field mny w2-ppf"' + HI + '><label for="f_pp">Unit price is</label><select class="inp" id="f_pp"' + (roQ ? " disabled" : "") + ">" + optsHtml([["", "nett"], ["pp", "++ (" + D.settings.svcRate + "% service charge on top)"]], v.pp ? "pp" : "") + "</select></div></div>";
   if (locked && !isOff && !cmn) h += '<div class="v9b-lock"><i class=i-lock></i><span>Quantity is locked</span><button class="btn btn-sm" type="button" data-changeit="' + l.id + '" title="Start a change line for more or fewer">Change it</button></div>';
   else if (locked && !isOff) h += '<div class="v9b-lock"><i class=i-lock></i><span>Locked with the price ' + itip("Correct it: fix a mistake in what was signed. Change it: start a change line for more or fewer.") + '</span><button class="btn btn-sm" type="button" data-fixprice="1" title="Fix a mistake in what was signed">Correct it</button><button class="btn btn-sm" type="button" data-changeit="' + l.id + '" title="Start a change line for more or fewer">Change it</button></div>';
   if (!l) {
     h += '<div class="g" style="--c:2">' + FS("ck", "What is it?", v.ck, Object.keys(CKINDS).map(function (k) { return [k, CKINDS[k]]; })) +
-      (v.ck ? FS("of", "Which signed line", v.of, [["", "Pick the signed line"]].concat(signedLines(job).map(function (x) { return [x.id, x.n]; }))) : '<div class="field"><span class="w2-lab">Where it starts</span><div class="outv">Waiting for the client\'s yes</div></div>') +
+      (v.ck ? FS("of", "Which signed line", v.of, [["", "Pick the signed line"]].concat(signedLines(job, v.ck).concat(v.of && signedLines(job, v.ck).every(function (x) { return x.id !== v.of; }) && itemById(v.of) ? itemById(v.of) : []).map(function (x) { return [x.id, x.n]; }))) : '<div class="field"><span class="w2-lab">Where it starts</span><div class="outv">Waiting for the client\'s yes</div></div>') +
       FS("task", "Task", v.task, [["", "No task yet"], ["new", "Make a new task"]].concat(D.cards.filter(function (c) { return c.job === job && c.list !== ARCH && !isDone(c); }).map(function (c) { return [c.id, "Open task: " + c.title.split("|")[0].trim()]; }))) +
       FI("asked", l || v.nc ? "Asked by" : "Asked by *", v.asked, { ph: "Name, email, date" }) +
       (v.task === "new" ? FS("kind", "Kind of work (for the task)", v.kind, (optOn("kinds", v.kind).indexOf(v.kind) < 0 ? [v.kind] : []).concat(optOn("kinds", v.kind)).map(function (k) { return [k, k]; })) + FS("owner", "Owner of its task", v.owner, peopleList()) : "") + "</div>";
@@ -5241,12 +5688,12 @@ function tab1Html(l, d) {
   if (!(l && l.g === "signed") && !isOff && !nc && sums.length) h += '<div class="g" style="--c:2">' + FS("prov", "Draws from", v.prov, [["", "Nothing: it adds to the client price"]].concat(sums.map(function (s) { return [s.id, s.d + (cmn ? " (" + cp(s.left, job) + " left of " + cp(s.amt, job) + ")" : "")]; })), { cls: "w4" }) + "</div>";
   h += "</div>";
   var supTxt = v.own ? "Our own staff" : pq ? mono(pq.supName || supName(pq)) + "<b>" + esc(pq.supName || supName(pq)) + "</b>" + (pq.w ? ' <span class="small">' + esc(pq.w.length > 60 ? pq.w.slice(0, 58) + "..." : pq.w) + "</span>" : "") : '<span class="small">None yet</span>';
-  h += '<div class="v9b-g"><div class="g" style="--c:2"><div class="field w4"><span class="w2-lab">Supplier</span><div class="inrow suprow"><div class="outv" id="o_sup">' + supTxt + "</div>" + (l && !v.own && l.st !== "dropped" && !isOff ? '<button class="btn" type="button" data-swap="' + l.id + '"><i class=i-swap></i>Change supplier</button>' : "") + '</div><span class="hint" id="h_sup"></span></div>' +
+  h += '<div class="v9b-g"' + (noCo ? " hidden" : "") + '><div class="g" style="--c:2"><div class="field w4"><span class="w2-lab">Supplier</span><div class="inrow suprow"><div class="outv" id="o_sup">' + supTxt + "</div>" + (l && !v.own && !dirL && l.st !== "dropped" && !isOff ? '<button class="btn" type="button" data-swap="' + l.id + '"><i class=i-swap></i>Change supplier</button>' : "") + '</div><span class="hint" id="h_sup"></span></div>' +
     FI("cost", "Our cost", v.costTyped ? v.cost : "", { cls: "keyf", attrs: ' data-typed="' + (v.costTyped ? "1" : "") + '"', ph: "type the cost" }) +
     (locked ? '<div class="field mny"><span class="w2-lab">Mark-up</span><div class="outv" id="o_markup"></div></div>' : hasO ? '<div class="field mny"><span class="w2-lab">Mark-up</span><div class="outv small">set by the option picked</div></div>' : FI("markup", "Mark-up %", v.markup, { ph: String(D.settings.markup), cls: "mny", hide: nc })) + "</div>";
   h += '<div class="calc"><span id="h_cost"></span></div>';
   if (nc) h += '<div class="w1-ask">Not charged to the client: no client price and no client yes. It counts in Our cost and in the margin.</div>';
-  if (!hasO && !nc && (!locked || (l && l.follow))) h += '<div class="k-row mny w2-follow"><label class="tick"><input type="checkbox" id="f_follow"' + (v.follow ? " checked" : "") + (locked ? " disabled" : "") + '> Client price follows our cost</label>' + itip("Cost plus %: the client price keeps following our cost, also after the client signs.") + "</div>";
+  if (!hasO && !nc && !pcL && (!locked || (l && l.follow))) h += '<div class="k-row mny w2-follow"><label class="tick"><input type="checkbox" id="f_follow"' + (v.follow ? " checked" : "") + (locked ? " disabled" : "") + '> Client price follows our cost</label>' + itip("Cost plus %: the client price follows our cost until the paper is signed. Then it stands.") + "</div>";
   if (d.extras.length) h += '<div class="exrows w2-ex">' + d.extras.map(function (x) {
     var so = [["", "No supplier"]].concat(Object.keys(D.suppliers).filter(function (k) { return D.suppliers[k].state !== "off" || k === x.sup; }).map(function (k) { return [k, D.suppliers[k].name]; })), qt = x.src ? quoteRec(x.src.q) : null;
     return '<div class="exrow"><input class="inp" data-exk="w" data-exid="' + x.id + '" value="' + esc(x.w) + '" placeholder="What it is" aria-label="Extra cost: what it is"><input class="inp" data-exk="amt" data-exid="' + x.id + '" value="' + esc(typeof x.amt === "number" ? x.amt.toFixed(2) : x.amt === null || x.amt === undefined ? "" : x.amt) + '" placeholder="Amount (' + esc(HC()) + ')" inputmode="decimal" aria-label="Extra cost: amount"><select class="inp" data-exk="sup" data-exid="' + x.id + '" aria-label="Extra cost: supplier, if any">' + optsHtml(so, x.sup || "") + '</select><button class="x" type="button" data-exdel="' + x.id + '" aria-label="Remove this extra cost" title="Remove this extra cost"><i class=i-x></i></button>' +
@@ -5258,8 +5705,8 @@ function tab1Html(l, d) {
       '<div class="calc mny"><span id="h_price"></span></div>' +
       '<div class="g mny" id="fixPrice" style="--c:2"' + (d.fixing ? "" : " hidden") + ">" + FI("price", "Corrected client price" + pl, v.price, { cls: "keyf" }) + FI("unlock", "Reason for the correction", v.unlock, { ph: "Typing mistake: the signed quotation says 1,500.00" }) + "</div>";
   } else {
-    h += '<div class="g mny" style="--c:2"' + HI + ">" + FI("price", "Client price" + pl, v.price, { cls: "keyf w4", ro: hasO, ph: "set the price" }) + "</div>" + '<div class="calc mny" id="h_price"' + HI + "></div>";
-    if (!nc) h += '<div class="v9b-sh">Options for the client ' + itip("For when the client picks 1 of several. The one picked sets the price.") + '</div>' +
+    h += '<div class="g mny" style="--c:2"' + HI + ">" + FI("price", "Client price" + pl, v.price, { cls: "keyf w4", ro: hasO || pcL, ph: "set the price" }) + "</div>" + '<div class="calc mny" id="h_price"' + HI + "></div>";
+    if (!nc && !pcL) h += '<div class="v9b-sh">Options for the client ' + itip("For when the client picks 1 of several. The one picked sets the price.") + '</div>' +
       (hasO ? '<div class="w2-ops">' + d.opts.map(function (o) {
         return '<div class="w2-op"><label class="tick small"><input type="radio" name="optpick" value="' + o.id + '"' + (o.id === d.optPick ? " checked" : "") + '> Picked</label><input class="inp" data-opk="label" data-opid="' + o.id + '" value="' + esc(o.label) + '" placeholder="Option name" aria-label="Option name"><input class="inp mny" data-opk="price" data-opid="' + o.id + '" value="' + esc(typeof o.price === "number" ? o.price.toFixed(2) : o.price === null || o.price === undefined ? "" : o.price) + '" placeholder="Client price" inputmode="decimal" aria-label="Client price of this option"><select class="inp" data-opk="cost" data-opid="' + o.id + '" aria-label="Supplier price this option uses">' + optsHtml([["", "No supplier price"]].concat(live.map(function (q) { return [q.id, (q.supName || supName(q)) + (q.w ? ": " + (q.w.length > 30 ? q.w.slice(0, 28) + "..." : q.w) : "")]; })), o.cost || "") + '</select><button class="x" type="button" data-opdel="' + o.id + '" aria-label="Remove this option" title="Remove this option"><i class=i-x></i></button></div>';
       }).join("") + "</div>" : "") + '<div class="k-row"><button class="btn btn-sm" type="button" data-opadd="1"><i class=i-plus></i>Add an option</button>' + (hasO && d.optPick ? '<button class="crumb small" type="button" data-opnone="1">No option picked yet</button>' : "") + "</div>";
@@ -5268,8 +5715,69 @@ function tab1Html(l, d) {
   h += '<div class="c5-ticks">' + (catProofs(v.cat) ? tickField("proofSent", "Proof sent", !!v.proofSent, v.proofSent) + tickField("proofOk", "Proof approved", !!v.proofOk, v.proofOk) : "") +
     '<div class="field tickf tickp"><label class="tick"><input type="checkbox" id="f_est"' + (v.est ? " checked" : "") + "> Cost is an estimate</label></div></div>";
   h += '<div class="g" id="estBox"' + (v.est ? "" : " hidden") + ">" + FI("recheck", "Estimate note: what is not final", v.recheck, { cls: "w4", ph: "Delivery not costed yet" }) + "</div>";
+  if (!isOff && !nc && (cmn || !l)) h += kindBox(l, d);
   h += '<div class="flags" role="group" aria-label="Flags">' + [["own", "Own staff"]].concat(isOff || locked || (l && l.yes) || (!l && v.ck) ? [] : [["nc", "Not charged to the client"]], nc ? [] : [["from", 'Price shown as "from"']]).map(function (f) { return '<button type="button" class="flag' + (v[f[0]] ? " on" : "") + '" aria-pressed="' + !!v[f[0]] + '" data-flag="' + f[0] + '">' + (v[f[0]] ? "<i class=i-check></i>" : "") + esc(f[1]) + "</button>"; }).join("") + "</div></div>";
   return '<div class="c5-two"><div class="c5-form">' + h + '</div><div class="c5-sum k-wash">' + sumHtml(l) + "</div></div>";
+}
+/* what an ordinary item does not need, behind 1 quiet choice */
+function kindUsed(l, v) { return v.how !== "one" || !!v.instead || !!v.opt || !!v.direct || v.full !== "" || !!v.mkRule; }
+function kindBox(l, d) {
+  var v = d.v, job = d.job, cm = canMoney(), locked = isLocked(l), on = d.more || kindUsed(l, v), h = "", self = l ? l.id : "", T = function (k, label) { return '<label class="tick"><input type="checkbox" id="f_' + k + '"' + (v[k] ? " checked" : "") + "> " + label + "</label>"; };
+  var ls = jl(job).filter(function (x) { return x.id !== self && !x.nc && !clearsOff(x) && x.ck !== "more" && (x.st !== "dropped" || x.id === v.instead); });
+  if (!locked) {
+    h += FS("how", "How it is priced", v.how, [["one", "1 price"], ["guest", "For each guest"]].concat(cm ? [["pct", "Percentage of other lines"]] : []));
+    if (v.how === "guest") h += FS("guestsOf", "Guests of", v.guestsOf, [["job", "All guests" + gn(guestN(job, "job"))]].concat((J(job).dates || []).filter(function (x) { return x.id && x.start; }).map(function (x) { return [x.id, cap(guestWord(job, x.id)) + gn(guestN(job, x.id))]; })));
+    if (v.how === "pct") {
+      var base = pctLines(job, self, v.pctOf);
+      h += FI("pct", "Percent", v.pct, { ph: "15" }) + '<div class="field w4"><span class="w2-lab">Of these lines' + (base.length > 1 ? ' <button class="crumb small" type="button" data-pctall="1">' + (base.every(function (x) { return v.pctOf.indexOf(x.id) >= 0; }) ? "Tick none" : "Tick all") + "</button>" : "") + '</span><div class="k-of">' + (base.length ? base.map(function (x) { var p = x.p; return '<label class="tick"><input type="checkbox" data-pctof="' + x.id + '"' + (v.pctOf.indexOf(x.id) >= 0 ? " checked" : "") + "> <span>" + esc(x.n) + '</span><span class="num small">' + (typeof p === "number" ? esc(cp(p, job)) : "no price") + "</span></label>"; }).join("") : '<span class="small">No other line on this job yet.</span>') + "</div></div>";
+    }
+  }
+  if (cm) h += '<div class="field"><label for="f_full">Full price to show' + pcLab(job) + " " + itip("For a line you waive or discount. The client sees this price, then the price above.") + '</label><input class="inp" id="f_full" inputmode="decimal" value="' + esc(v.full) + '" placeholder="only when it is higher"></div>';
+  if (v.how !== "pct" && !v.direct) h += FS("mkRule", "Mark-up rule", v.mkRule, Object.keys(MKR).map(function (k) { return [k, mkrText(k)]; }));
+  if (!locked && !v.ck && (!l || !l.ck || l.ck === "instead")) { var wt = ls.filter(function (x) { return x.id === v.instead || (x.st === "quoted" && !x.ck); }); if (wt.length) h += FS("instead", "Instead of", v.instead, [["", "Nothing, it is an extra"]].concat(wt.map(function (x) { return [x.id, x.n]; }))); }
+  var tk = (!locked && !v.instead && (v.opt || !(v.ck || (l && l.ck && l.ck !== "instead"))) ? T("opt", "Optional, not in the total") : "") + (cm ? T("direct", "Client pays the supplier direct") : "");
+  return '<div class="more"><button class="crumb" type="button" data-more="1" aria-expanded="' + !!on + '"><i class=i-right></i>More: ' + (locked ? "full price, mark-up rule, client pays direct" : "how it is priced") + '</button><div class="form" data-morebox="1"' + (on ? "" : " hidden") + '><div class="g" style="--c:2">' + h + "</div>" + (tk ? '<div class="k-row k-ot">' + tk + "</div>" : "") + "</div></div>";
+}
+function gn(n) { return n === null ? ", no number yet" : " (" + n + ")"; }
+/* the choice changes which boxes the form needs, so it is drawn again at the same place */
+function reKind(id) {
+  readDraft(); var d = itemDraft, v = d.v, l = d.id === "new" ? null : itemById(d.id), sc = Array.prototype.filter.call(dlg.querySelectorAll("*"), function (x) { return x.scrollTop > 0; })[0] || dlg, y = sc.scrollTop, c = sc.className;
+  if (id === "f_how") { if (v.how === "pct" && !v.own && !(l && (l.booked || invs(l).length))) { v.own = true; d.pctOwn = true; } else if (v.how !== "pct" && d.pctOwn) { v.own = false; d.pctOwn = false; } if (v.how === "pct") v.by = "price"; else if (d.wasHow === "pct") { v.price = ""; v.by = "price"; } }
+  if (v.how === "guest" && (id === "f_how" || id === "f_guestsOf")) { var n = l && l.guestsOf === v.guestsOf && typeof l.qn === "number" ? l.qn : guestN(d.job, v.guestsOf); v.qn = n === null ? "" : String(n); v.qunit = "guests"; if (id === "f_how" && v.by === "price" && v.price === "") v.by = "unit"; }
+  if (v.direct && v.by === "markup") { v.by = "price"; v.markup = ""; }
+  if (v.instead) v.opt = true; else if (id === "f_instead") v.opt = false;
+  d.more = true; d.wasHow = v.how; var ot = dlg.querySelector("[data-pctall]") && id === "all"; renderItemDlg({ tab: 0 });
+  var s2 = sc === dlg ? dlg : c ? dlg.querySelector("." + c.trim().split(/\s+/).join(".")) : dlg.querySelector(sc.tagName); if (s2) s2.scrollTop = y; var el = document.getElementById(ot ? "" : id); if (el) el.focus({ preventScroll: true });
+}
+/* what is wrong with the kind of line in the form, or "" */
+function kindBad(l, d) {
+  var v = d.v, x, fp = v.full === "" ? null : num(v.full);
+  if (!isLocked(l) && v.how === "pct" && canMoney()) {   /* without the tick the percentage is not in the form, and it stays as it is */
+    if (num(v.pct) === null || num(v.pct) === 0) return "Type the percentage, such as 15."; if (!v.pctOf.length) return "Tick the lines the percentage counts on.";
+    x = l && jl(l.job).filter(function (z) { return z !== l && (z.pctOf || []).indexOf(l.id) >= 0; })[0]; if (x) return '"' + x.n + '" is a percentage of this line, so this line cannot be a percentage too.';
+  }
+  if (!isLocked(l) && v.how === "guest" && guestN(d.job, v.guestsOf) === null) return (v.guestsOf === "job" ? "This job" : "This date") + " has no guest number yet. Type it under Edit job.";
+  if (v.instead && !(l && l.ck === "instead" && l.of === v.instead)) { x = itemById(v.instead); if (!x || isYes(x) || x.st === "dropped") return "The line it stands in for is not waiting any more. Pick another one, or Nothing."; if (l && x.ck === "instead" && x.of === l.id) return "That line is already instead of this one."; }
+  if (v.direct && v.prov) return "A line the client pays direct cannot draw from a provisional sum.";
+  if (l && v.direct && !l.direct && (invs(l).length || l.booked)) return invs(l).length ? "A supplier invoice is recorded on this item, so we pay it. Delete or move the invoice first." : "We booked a supplier for this item. Undo the booking first.";
+  if (v.full !== "" && fp === null) return "Full price must be a number, such as 1200.50.";
+  if (fp !== null && num(v.price) !== null && !(fp > num(v.price))) return "The full price must be higher than the price the client pays.";
+  return "";
+}
+/* the kind of line from the form onto the item. A field that is not used stays off the record. No sum and no percentage goes into the change log */
+function saveKind(l, v, d) {
+  var isNew = d.id === "new", cm = canMoney(), lk = isLocked(l), J0 = function (x) { return JSON.stringify(x === undefined ? null : x); };
+  var set = function (k, x, none, say) { var was = l[k] === undefined ? none : l[k]; if (J0(was) === J0(x)) return; l[k] = x; if (!isNew && say) hist(l, say); };
+  if (v.nc) { ["pct", "full"].forEach(function (k) { if (cm) set(k, null, null); }); set("pctOf", [], []); set("guestsOf", "", ""); set("direct", false, false); return; }
+  if (!lk) {
+    var p = v.how === "pct", gs = v.how === "guest" ? v.guestsOf : "";
+    if (cm) { set("pct", p ? num(v.pct) : null, null); set("pctOf", p ? v.pctOf.slice() : [], [], p ? "Its price is a percentage of " + v.pctOf.length + " line" + (v.pctOf.length === 1 ? "" : "s") : "No longer a percentage of other lines"); }
+    set("guestsOf", gs, "", gs ? "Its quantity follows the guest number of " + (gs === "job" ? "the job" : guestWord(l.job, gs)) : "Its quantity no longer follows a guest number");
+    if (v.instead !== (l.ck === "instead" ? l.of : "")) { l.ck = v.instead ? "instead" : ""; l.of = v.instead; if (!isNew) hist(l, v.instead ? "Offered instead of " + sn(itemById(v.instead)) : "No longer instead of another line"); }
+    var op = !!v.opt || !!v.instead; if (op !== !!l.opt) { l.opt = op; if (!isNew && !v.instead) hist(l, op ? "Marked as optional: not in the total until the client says yes" : "No longer optional"); }
+  }
+  if (isNew && v.ck === "more" && v.direct) l.direct = true;
+  if (cm) { set("direct", !!v.direct, false, v.direct ? "The client pays the supplier direct" : "We bill the client for it again"); set("full", v.full === "" ? null : num(v.full), null, v.full === "" ? "No full price is shown any more" : "Full price to show changed"); }
 }
 /* the summary beside the form: price, cost, margin, the same 4 dots as the row, the next step, the task */
 function sumHtml(l) {
@@ -5279,7 +5787,7 @@ function sumHtml(l) {
   if (!l) return h;
   h += '<div class="v9b-ss"><div class="c5-lab">Where it is</div>';
   if (l.st === "dropped") h += '<div class="small">Dropped: ' + esc(l.why) + '. Use "Bring back" at the bottom.</div>';
-  else if (l.own || isCredit(l)) h += '<div class="small">' + esc(ST[l.st]) + (isYes(l) ? "" : '. <button class="crumb small" type="button" data-ststep="confirmed">Client said yes</button>') + "</div>";
+  else if (noSup(l) || isCredit(l)) h += '<div class="small">' + esc(ST[l.st]) + (isYes(l) ? "" : '. <button class="crumb small" type="button" data-ststep="confirmed">Client said yes</button>') + "</div>";
   else {
     h += trackHtml(l, esc(sn(l)), true);
     var nx = nextOf(l), nw = !nx ? null : l.st === "invoiced" && nx[0] === "invoice" ? ["invoiced", "Add the next supplier invoice"] : NEXT_WORD[l.st];
@@ -5310,6 +5818,7 @@ function priceStays(d, v, l) {
 /* checks before an item saves. Returns "" to go on, true when it has taken over, or the words of an error. */
 function w2PreSave(d, v, l) {
   if (!l && v.ck && !v.of) return "Pick the signed line this change is about.";
+  if (!l && v.ck && v.ck !== "remove" && itemById(v.of).st === "dropped") return sn(itemById(v.of)) + " is dropped. Bring it back first, or pick Remove a signed line.";
   if (l && l.vo && v.prov && v.prov !== l.prov && papOf(l)) return "This item is signed on " + l.vo + ", so it cannot draw from a sum too. Take it off that paper first.";
   if (!l && (v.ck === "remove" || v.ck === "swap") && takerOf(v.of)) return takerSay(v.of);
   if (!l && v.ck === "remove") {
@@ -5375,10 +5884,12 @@ function exBack(r) {
 /* the Change log sits at the bottom left of the pop-up: newest first, with the time and the old and new value */
 function itemLogToggle() { var b = document.getElementById("w2Log"); if (!b) return; var l = itemById(itemDraft.id); b.hidden = !b.hidden; if (!b.hidden) { b.innerHTML = '<div class="c7-log-h"><b>Change log</b><button class="x" type="button" data-ilog="1" aria-label="Close the change log"><i class=i-x></i></button></div>' + (l && l.hist.length ? histHtml(l) : '<div class="small">Nothing has changed yet.</div>'); if (b.scrollIntoView) b.scrollIntoView({ block: "nearest" }); } }
 /* "Change it" on a locked line starts a change line for more or fewer of it */
+/* a unit price in a box: 2 decimals, or as many as it has */
+function unitBox(x) { var a = String(+x.toFixed(6)), n = (a.split(".")[1] || "").length; return n > 2 ? a : x.toFixed(2); }
 function changeIt(id) {
   var l = itemById(id); itemDlg("new");
   var v = itemDraft.v; v.ck = "more"; v.of = l.id; v.n = "More or fewer: " + l.n; v.sec = l.sec || ""; v.cat = l.cat || ""; v.qunit = l.unit || ""; v.times = typeof l.times === "number" ? String(l.times) : ""; v.tw = l.tw || "";
-  if (typeof l.unitPrice === "number") { v.unitPrice = l.unitPrice.toFixed(2); v.by = "unit"; v.markup = ""; } v.pp = !!l.pp;
+  if (typeof l.unitPrice === "number") { v.unitPrice = unitBox(l.unitPrice); v.by = "unit"; v.markup = ""; } v.pp = !!l.pp; startKind("");
   renderItemDlg({ tab: 0, focus: "qty" }); itemDraft.snap = draftKey();
 }
 /* ---------- wave 2 events: All jobs, the job page, the signed paper, the quotes table, the item pop-up ---------- */
@@ -5409,6 +5920,8 @@ function w2Click(e, t) {
     var fo = "#" + (jf ? "jf_d" : "ed_d") + (x ? "start0" : "start" + (dd.dates.length - 1));
     if (jf) renderJobForm(fo); else renderDatesDlg(fo); return true;
   }
+  if (t.closest("[data-drguests]")) { var jg = inForm("[data-jobform]"), dg = jg ? jobDraft : datesDraft; if (jg) readJobDraft(); else readDatesDraft(); dg.dates.gs = true; if (jg) renderJobForm("#jf_dguests0"); else renderDatesDlg("#ed_dguests0"); return true; }
+  if (t.closest("[data-guestsum]")) { guestDlg(state.job); return true; }
   if (t.closest("[data-jobsave]")) { saveJob(); return true; }
   if (t.closest("[data-datessave]")) { saveDates(); return true; }
   if (t.closest("[data-edstd]")) { readDatesDraft(); var dj = J(datesDraft.k), fake = { won: dj.won, dates: datesDraft.dates }; dj.stages.forEach(function (s, i) { var r = D.template.stages[i]; if (r && r.rule) datesDraft.stages[i] = stdDue(fake, r.rule); }); dj.checks.forEach(function (c, i) { var r = c.added ? null : D.template.checks.filter(function (z) { return z.t === c.t; })[0]; if (r && r.rule) datesDraft.checks[i] = stdDue(fake, r.rule); }); renderDatesDlg(); err("Every date is back on the standard. Dates on or before the day won are left blank. Press Save to keep this."); return true; }
@@ -5447,6 +5960,7 @@ function w2Click(e, t) {
     if (t.closest("[data-exadd]")) { readDraft(); var nx = { id: nid("x"), w: "", amt: null, sup: "", src: null }; d.extras.push(nx); renderItemDlg({ tab: 0, ex: nx.id }); return true; }
     if (t.closest("[data-opadd]")) { readDraft(); var no = { id: nid("op"), label: "", price: null, cost: "" }; d.opts.push(no); renderItemDlg({ tab: 0 }); var oe = dlg.querySelector('[data-opid="' + no.id + '"][data-opk="label"]'); if (oe) oe.focus(); return true; }
     if ((x = t.closest("[data-opdel]"))) { readDraft(); d.opts = d.opts.filter(function (o) { return o.id !== x.dataset.opdel; }); if (d.optPick === x.dataset.opdel) d.optPick = ""; renderItemDlg({ tab: 0 }); return true; }
+    if (t.closest("[data-pctall]")) { var pb = dlg.querySelectorAll("[data-pctof]"), al = Array.prototype.every.call(pb, function (b) { return b.checked; }); pb.forEach(function (b) { b.checked = !al; }); t.closest("[data-pctall]").textContent = al ? "Tick all" : "Tick none"; liveCalc(""); return true; }
     if (t.closest("[data-opnone]")) { readDraft(); d.optPick = ""; renderItemDlg({ tab: 0 }); return true; }
     if ((x = t.closest("[data-qtyans]"))) { d.qtyAns = x.dataset.qtyans; saveItem(); return true; }
     if (t.closest("[data-supwhy]")) { var we = document.getElementById("w2Why"); if (!we || !we.value.trim()) { err("Write why the supplier changes."); return true; } d.supWhy = we.value.trim(); saveItem(); return true; }
@@ -5465,7 +5979,7 @@ function w2Input(t) {
   }
   if (sigDraft && inForm("[data-sigform]") && (t.dataset.sg || t.dataset.sgcov)) { if (t.tagName !== "SELECT") sigLive(); return true; }
   if (itemDraft && inForm("[data-ipanel]")) {
-    if (t.id === "f_times" || t.id === "f_tw") { liveCalc(""); return true; }
+    if (t.id === "f_times" || t.id === "f_tw" || t.id === "f_pct") { liveCalc(""); return true; }
     if (t.dataset.opk) { liveCalc(""); return true; }
   }
   return false;
@@ -5492,7 +6006,10 @@ function w2Change(t) {
     if (t.dataset.sg || t.dataset.sgcov) { sigLive(); return true; }
   }
   if (itemDraft && inForm("[data-ipanel]")) {
-    if (t.id === "f_cat" || t.id === "f_ck" || t.id === "f_task") { readDraft(); renderItemDlg({ tab: 0, focus: t.id.slice(2) }); return true; }
+    if (t.id === "f_cat" || t.id === "f_ck" || t.id === "f_of" || t.id === "f_task") { var cat0 = itemDraft.v.cat; readDraft(); if (itemDraft.id === "new" && t.id !== "f_task") startKind(cat0); renderItemDlg({ tab: 0, focus: t.id.slice(2) }); return true; }
+    if (t.id === "f_mkRule") { houseMove(); return true; }
+    if (/^f_(how|guestsOf|instead|direct)$/.test(t.id)) { reKind(t.id); return true; }
+    if (t.dataset.pctof) { liveCalc(""); return true; }
     if (t.id === "f_pp" || t.name === "optpick" || t.dataset.opk) { liveCalc(""); return true; }
     if (t.dataset.exk === "sup") return true;
   }
@@ -5532,7 +6049,7 @@ document.addEventListener("click", function (e) {
   if (t.closest("[data-formsave]")) { if (formSave) formSave(); return; }
   if (t.closest("[data-itemsave]")) { var r = saveItem(); return; }
   if (t.closest("[data-itemdel]")) { deleteItem(); return; }
-  if ((x = t.closest("[data-more]"))) { var mb = x.parentNode.querySelector("[data-morebox]"); mb.hidden = !mb.hidden; x.setAttribute("aria-expanded", String(!mb.hidden)); return; }
+  if ((x = t.closest("[data-more]"))) { var mb = x.parentNode.querySelector("[data-morebox]"); mb.hidden = !mb.hidden; if (itemDraft) itemDraft.more = !mb.hidden; x.setAttribute("aria-expanded", String(!mb.hidden)); return; }
   if ((x = t.closest("[data-fextra]"))) { formExtra[+x.dataset.fextra](); return; }
   /* item pop-up: tabs, tags, status strip, flags, extra costs, proof stamps */
   var busy = function () { if (itemDraft && draftDirty()) { err("Save or cancel your changes to this item first."); return true; } return false; };
@@ -5549,7 +6066,7 @@ document.addEventListener("click", function (e) {
   if ((x = t.closest("[data-addsup]"))) { if (busy()) return; swapDlg(x.dataset.addsup, "add"); return; }
   if (swapState && (x = t.closest("[data-swapcat]"))) { swapState.cat = x.dataset.swapcat; swapState.tags = []; renderSwapRows(); return; }
   if (swapState && (x = t.closest("[data-swaptag]"))) { var tg0 = x.dataset.swaptag, ix = swapState.tags.indexOf(tg0); if (ix >= 0) swapState.tags.splice(ix, 1); else swapState.tags.push(tg0); renderSwapRows(); return; }
-  if ((x = t.closest("[data-flag]"))) { var on = x.getAttribute("aria-pressed") !== "true", lb = x.textContent.replace(/^\u2713 /, ""); x.setAttribute("aria-pressed", String(on)); x.classList.toggle("on", on); x.textContent = (on ? "\u2713 " : "") + lb; liveCalc(""); return; }
+  if ((x = t.closest("[data-flag]"))) { var on = x.getAttribute("aria-pressed") !== "true", lb = x.textContent.replace(/^\u2713 /, ""); x.setAttribute("aria-pressed", String(on)); x.classList.toggle("on", on); x.textContent = (on ? "\u2713 " : "") + lb; if (x.dataset.flag === "own") houseMove(); else liveCalc(""); return; }
   if (t.closest("[data-exadd]")) { readDraft(); var nx = { id: nid("x"), w: "", amt: null }; itemDraft.extras.push(nx); renderItemDlg({ tab: 0, ex: nx.id }); return; }
   if ((x = t.closest("[data-exdel]"))) { readDraft(); itemDraft.extras = itemDraft.extras.filter(function (z) { return z.id !== x.dataset.exdel; }); renderItemDlg({ tab: 0 }); return; }
   if ((x = t.closest("[data-stampedit]"))) { var se = document.getElementById("f_" + x.dataset.stampedit + "At"); if (se) { se.hidden = false; se.focus(); } return; }
@@ -5598,7 +6115,7 @@ document.addEventListener("click", function (e) {
   if ((x = t.closest("[data-stage]"))) { stageForm(+x.dataset.stage, x.dataset.stagejob); return; }
   if ((x = t.closest("[data-check]"))) { checkForm(+x.dataset.check, x.dataset.checkjob); return; }
   /* items */
-  if ((x = t.closest("[data-item]"))) { var it = itemById(x.dataset.item); if (!it) return; if (state.view !== "job" || state.job !== it.job) go("job", { job: it.job, tab: "quotes" }); if (x.dataset.focus === "yhow" && it.yes) { yesEditForm(it.id); return; } itemDlg(it.id, { focus: x.dataset.focus || "", q: x.dataset.q || "", swap: x.dataset.swapnew === "1" }); return; }
+  if ((x = t.closest("[data-item]"))) { var it = itemById(x.dataset.item); if (!it) return; if (state.view !== "job" || state.job !== it.job) go("job", { job: it.job, tab: "quotes" }); if (x.dataset.focus === "yhow" && it.yes) { yesEditForm(it.id); return; } if (x.dataset.focus === "proof" && it.booked) { bookEditForm(it.id); return; } itemDlg(it.id, { focus: x.dataset.focus || "", q: x.dataset.q || "", swap: x.dataset.swapnew === "1" }); return; }
   if ((x = t.closest("[data-openline]"))) { var ol = itemById(x.dataset.openline); closeDlg(); openLines[ol.id] = true; showLine(ol); go("job", { job: ol.job, tab: "quotes" }); var el0 = document.querySelector('[data-line="' + ol.id + '"]'); if (el0 && el0.scrollIntoView) el0.scrollIntoView({ block: "center" }); return; }
   if ((x = t.closest("[data-openfile]"))) { openFile(x.dataset.openfile); return; }
   if ((x = t.closest("[data-signed]"))) { signedForm("new", { kind: x.dataset.signed === "vo" ? "vo" : "quotation", item: x.dataset.for || "" }); return; }

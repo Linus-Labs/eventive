@@ -40,7 +40,7 @@ var LIVE = (function () {
   var SKIP = { settings: { today: 1, signIn: 1, backupAt: 1 } };
   var MAPS = ["people", "clients", "jobs", "suppliers"], LISTED = ["pastJobs", "quotes", "items", "cards", "supInv"];
   /* the order kinds are sent in, so a job is there before what belongs to it */
-  var RANK = ["settings", "options", "lists", "template", "people", "clients", "suppliers", "jobs", "pastJobs", "quotes", "cards", "items", "supInv", "papers", "cinvoices", "files", "notes"];
+  var RANK = ["settings", "options", "lists", "template", "people", "clients", "suppliers", "jobs", "pastJobs", "quotes", "cards", "items", "supInv", "papers", "cinvoices", "copies", "files", "notes"];
   function inJobs(kind) {
     if (kind === "papers" || kind === "cinvoices") return { get: function (k) { return ((D.clientMoney || {})[k] || {})[kind === "papers" ? "signed" : "invoices"]; }, make: function (k) { return CM(k)[kind === "papers" ? "signed" : "invoices"]; }, put: function (k, a) { CM(k)[kind === "papers" ? "signed" : "invoices"] = a; }, jobs: function () { return Object.keys(D.clientMoney || {}); } };
     return { get: function (k) { return (D[kind] || {})[k]; }, make: function (k) { return (D[kind][k] = D[kind][k] || []); }, put: function (k, a) { D[kind][k] = a; }, jobs: function () { return Object.keys(D[kind] || {}); } };
@@ -54,7 +54,7 @@ var LIVE = (function () {
     if (D.lists) out.push(["lists", [one("lists", "main", { v: D.lists })]]);
     MAPS.forEach(function (kind) { out.push([kind, Object.keys(D[kind] || {}).map(function (id) { return { kind: kind, id: id, job: kind === "jobs" ? id : "", ref: D[kind][id] }; })]); });
     LISTED.forEach(function (kind) { out.push([kind, (D[kind] || []).map(function (r) { return { kind: kind, id: r.id, job: r.job || "", ref: r }; })]); });
-    ["papers", "cinvoices", "files", "notes"].forEach(function (kind) { var a = inJobs(kind); a.jobs().forEach(function (k) { out.push([kind + "|" + k, (a.get(k) || []).map(function (r) { return { kind: kind, id: r.id, job: k, ref: r }; })]); }); });
+    ["papers", "cinvoices", "copies", "files", "notes"].forEach(function (kind) { var a = inJobs(kind); a.jobs().forEach(function (k) { out.push([kind + "|" + k, (a.get(k) || []).map(function (r) { return { kind: kind, id: r.id, job: k, ref: r }; })]); }); });
     return out;
   }
   function texts(kind, ref) {
@@ -74,13 +74,14 @@ var LIVE = (function () {
      a client price to this person, but they do ask "is there one" and "does it hand money back". So the page puts a stand-in
      of the right sign where the price was. BLIND takes every stand-in out again before a record is compared or sent. */
   var DOT = 0.0104;
+  var RATES = ["markup", "markupHotel", "markupChange", "marginWarn"];
   function isDot(x) { return typeof x === "number" && Math.abs(x) < 0.02; }
   function dress(kind, d) {
     if (!d || !d._h || !who || who.money) return d;
     if (kind === "items") {
       var h = d._h, p = typeof h.p === "number" ? h.p : null; d.price = p === null ? null : p * DOT; d.markup = h.m ? 1 : null; d.unitPrice = d.basis === "unit" && p ? p * DOT : null;
       (d.opts || []).forEach(function (o, i) { o.price = (h.o || [])[i] ? DOT : null; });
-    } else if (kind === "settings") d.markup = 1;
+    } else if (kind === "settings") RATES.forEach(function (k) { if (k === "markup" || k in d) d[k] = 1; });
     else if (kind === "jobs") { if (isForeign(d.cur) && (d.rate === null || d.rate === undefined)) d.rate = 1; }
     else if (kind === "papers") d.file = "(hidden)";
     else if (kind === "cinvoices") d.file = "(hidden)";
@@ -94,7 +95,7 @@ var LIVE = (function () {
       var o = Object.assign({}, l, { price: null, markup: null, unitPrice: null, svc: null }); if (l.approved && isDot(l.approved.price)) o.approved = Object.assign({}, l.approved, { price: null });
       if (l.opts && l.opts.some(function (x) { return isDot(x.price); })) o.opts = l.opts.map(function (x) { return isDot(x.price) ? Object.assign({}, x, { price: null }) : x; }); return o;
     },
-    settings: function (d) { return Object.assign({}, d, { markup: null }); },
+    settings: function (d) { var o = Object.assign({}, d); RATES.forEach(function (k) { if (k === "markup" || k in o) o[k] = null; }); return o; },
     jobs: function (d) { return d._h && isForeign(d.cur) ? Object.assign({}, d, { rate: null }) : d; },
     papers: function (d) { return d._h ? Object.assign({}, d, { file: "" }) : d; },
     cinvoices: function (d) { return d._h ? Object.assign({}, d, { file: "" }) : d; }, files: bare,
@@ -107,6 +108,11 @@ var LIVE = (function () {
     if (!who || !who.money || !canMoney()) return;
     Object.keys(D.jobs).forEach(function (k) { if (!D.jobs[k].archived) (D.jobs[k].checks || []).forEach(function (c) { if (!c.auto || (c.role !== "deposit" && c.role !== "paid")) return; var a = autoCheck(k, c), n = { done: a.done, date: a.date }; if (!same(c.known, n)) c.known = n; }); });
   }
+  /* a line that is a percentage of others, with a yes and no signed paper: its sum moves with those lines. A page that sees client prices writes it on the line, for the database and the others */
+  function tellPct() {
+    if (!who || !who.money || !canMoney()) return;
+    D.items.forEach(function (l) { if (!isPct(l) || !isYes(l) || l.nc || l.g === "signed" || l.vo) return; /* signed: also while its paper is still on the way to this page */ var p = linePrice(l); if (typeof p === "number" && p !== l.price) l.price = p; });
+  }
   function find(kind, id) {
     if (kind === "settings") return D.settings; if (kind === "template") return D.template;
     if (kind === "options") return D.options && D.options[id] ? { v: D.options[id] } : undefined; if (kind === "lists") return D.lists ? { v: D.lists } : undefined;
@@ -115,10 +121,10 @@ var LIVE = (function () {
     var a = inJobs(kind), hit; a.jobs().forEach(function (k) { (a.get(k) || []).forEach(function (r) { if (r.id === id) hit = r; }); }); return hit;
   }
   function takeOut(kind, id) {
-    if (MAPS.indexOf(kind) >= 0) { delete D[kind][id]; if (kind === "jobs") ["clientMoney", "files", "notes", "warnings"].forEach(function (z) { if (D[z]) delete D[z][id]; }); return; }
+    if (MAPS.indexOf(kind) >= 0) { delete D[kind][id]; if (kind === "jobs") ["clientMoney", "files", "notes", "copies", "warnings"].forEach(function (z) { if (D[z]) delete D[z][id]; }); return; }
     var cut = function (a) { for (var i = (a || []).length - 1; i >= 0; i--) if (a[i].id === id) a.splice(i, 1); };
     if (LISTED.indexOf(kind) >= 0) return cut(D[kind]);
-    if (["papers", "cinvoices", "files", "notes"].indexOf(kind) >= 0) { var a = inJobs(kind); a.jobs().forEach(function (k) { cut(a.get(k)); }); }
+    if (["papers", "cinvoices", "copies", "files", "notes"].indexOf(kind) >= 0) { var a = inJobs(kind); a.jobs().forEach(function (k) { cut(a.get(k)); }); }
   }
   /* puts a whole new record in; sort() gives it its place */
   function putIn(kind, id, job, data) {
@@ -135,12 +141,12 @@ var LIVE = (function () {
   function sort(kinds) {
     MAPS.forEach(function (kind) { if (!kinds[kind]) return; var ids = Object.keys(D[kind]), b = sorted(ids, kind); if (b) { var o = D[kind], keep = b.map(function (id) { return o[id]; }); ids.forEach(function (id) { delete o[id]; }); b.forEach(function (id, i) { o[id] = keep[i]; }); } });
     LISTED.forEach(function (kind) { if (!kinds[kind]) return; var b = sorted(D[kind], kind); if (b) D[kind].splice.apply(D[kind], [0, b.length].concat(b)); });
-    ["papers", "cinvoices", "files", "notes"].forEach(function (kind) { if (!kinds[kind]) return; var a = inJobs(kind); a.jobs().forEach(function (k) { var l = a.get(k), b = l && sorted(l, kind); if (b) l.splice.apply(l, [0, b.length].concat(b)); }); });
+    ["papers", "cinvoices", "copies", "files", "notes"].forEach(function (kind) { if (!kinds[kind]) return; var a = inJobs(kind); a.jobs().forEach(function (k) { var l = a.get(k), b = l && sorted(l, kind); if (b) l.splice.apply(l, [0, b.length].concat(b)); }); });
   }
   /* fills in what the screens expect on every record, as loading a data file does */
   function tidy() {
     D.version = 7; if (D.settings) { D.settings.today = D.settings.today || ""; }
-    ["clientMoney", "warnings", "files", "notes", "suppliers", "clients", "people", "jobs", "options"].forEach(function (k) { if (!D[k]) D[k] = {}; });
+    ["clientMoney", "warnings", "files", "notes", "copies", "suppliers", "clients", "people", "jobs", "options"].forEach(function (k) { if (!D[k]) D[k] = {}; });
     ["quotes", "pastJobs", "supInv", "items", "cards", "lists"].forEach(function (k) { if (!D[k]) D[k] = []; });
     /* while the app is open an item may come before its paper, or its paper may be out on this page only: the item stays as the database has it. When everything is loaded at once, an item without its paper has nothing signed */
     var on = !started ? [] : D.items.filter(function (l) { return l.g === "signed"; }).map(function (l) { return [l, l.paper]; }); fill(); upgradeData(D);
@@ -221,7 +227,7 @@ var LIVE = (function () {
   /* what this person changed on this page, with the time. Work that an earlier page left on the device may come back after that, and the newest has to count. touched: the time of the last one */
   var done1 = [], touched = 0;
   function scan(quiet) {
-    if (!started) return false; fileIds(); newSteps(); tellChecks();
+    if (!started) return false; fileIds(); newSteps(); tellChecks(); tellPct();
     var seen = new Set(), any = false, moved = new Map(); places().forEach(function (m) { moved.set(K(m[0].kind, m[0].id), m[1]); });
     groups().forEach(function (g) {
       g[1].forEach(function (r) {
@@ -247,10 +253,12 @@ var LIVE = (function () {
   var soonT = 0;
   function soon() { clearTimeout(soonT); soonT = setTimeout(function () { scan(); send(); }, 0); }
   /* everything the database does not have yet, as far as this page knows */
+  /* a fixed copy goes to the database as it was made. A correction or a cancellation of it follows in the save after that */
+  function asMade(kind, s) { return kind === "copies" ? Object.assign({}, s, { fix: "[]", cancelled: "null" }) : s; }
   function diff() {
     var ops = [];
     W.forEach(function (w, key) {
-      var s = S.get(key), g = GONE.get(key), i = key.indexOf("|"), kind = key.slice(0, i), id = key.slice(i + 1), ord = O.get(key);
+      var s = S.get(key), g = GONE.get(key), i = key.indexOf("|"), kind = key.slice(0, i), id = key.slice(i + 1), ord = O.get(key); if (!s || !s.ver) w = { job: w.job, s: asMade(kind, w.s) };
       if (!s && g && g.ver) { ops.push({ kind: kind, id: id, undel: true, ver: g.ver }); return; }
       var set = {}, un = [], any = false;
       Object.keys(w.s).forEach(function (k) { if (!s || !sameText(s.s[k], w.s[k])) { set[k] = JSON.parse(w.s[k]); any = true; } });
@@ -271,7 +279,7 @@ var LIVE = (function () {
   /* what a save asks for 1 record: the version it stands on, and per field what was there and what is wanted */
   function tryOf(op) {
     var key = K(op.kind, op.id), s = S.get(key), g = GONE.get(key), w = W.get(key), a = { key: key, kind: op.kind, id: op.id, job: w ? w.job : (s || {}).job || "", act: op.del ? "del" : op.undel ? "undel" : s ? "set" : "new", ver: op.ver || 0, was: {}, set: {}, ord0: (s || g || {}).ord, ord: O.get(key), open: true };
-    if (a.act === "set" || a.act === "new") changed(s ? s.s : {}, w.s).forEach(function (k) { a.was[k] = s && own(s.s, k) ? s.s[k] : null; a.set[k] = own(w.s, k) ? w.s[k] : null; });
+    if (a.act === "set" || a.act === "new") { var ws = a.act === "new" ? asMade(op.kind, w.s) : w.s; changed(s ? s.s : {}, ws).forEach(function (k) { a.was[k] = s && own(s.s, k) ? s.s[k] : null; a.set[k] = own(ws, k) ? ws[k] : null; }); }
     return a;
   }
   function changed(a, b) { return Object.keys(Object.assign({}, a, b)).filter(function (k) { return !sameText(a[k], b[k]); }); }
@@ -418,7 +426,7 @@ var LIVE = (function () {
       var late = function () { var l = r.tr.filter(function (a) { return a.ver >= ver; }); l.forEach(function (a) { a.open = false; }); if (l.length) SENT.set(key, (SENT.get(key) || []).concat(l)); };
       if (r.del) { if (!cur) { n--; if (!s && !GONE.has(key) && ghosts(r.tr).length) { ghosts(r.tr).forEach(function (a) { a.open = false; }); SENT.set(key, (SENT.get(key) || []).concat(ghosts(r.tr))); } return; } if (s && s.ver === (hit ? hit.ver + 1 : r.ver) && !changed(s.s, w ? w.s : {}).length) { takeOut(r.kind, r.id); late(); } else lost.push({ key: key, kind: r.kind, id: r.id, delMine: true, seen: texts(r.kind, cur) }); return; }
       if (shut) { /* a change that holds an amount goes, 1 entry or 1 field at a time; a client paper, and a new item with a client price, as a whole */
-        var away = [], d0 = r.kind === "items" && r.st === "new" ? decOf(r.want) : {}; if (r.kind === "papers" || r.kind === "cinvoices" || Object.keys(d0).some(function (k) { return typeof d0[k] === "number" || (d0[k] && typeof d0[k].price === "number"); })) { lone.push(hid(nameOf(r.kind, cur || un1(over(null, { set: r.want }).s))) + ": your change to its client price"); return; }
+        var away = [], d0 = r.kind === "items" && r.st === "new" ? decOf(r.want) : {}; if (r.kind === "papers" || r.kind === "cinvoices" || r.kind === "copies" || Object.keys(d0).some(function (k) { return typeof d0[k] === "number" || (d0[k] && typeof d0[k].price === "number"); })) { lone.push(hid(nameOf(r.kind, cur || un1(over(null, { set: r.want }).s))) + ": your change to its client price"); return; }
         Object.keys(r.want).forEach(function (k) { var v = without1(un(r.base[k]), un(r.want[k]), k === "costs" || k === "extras" ? function () { return false; } : amt, k === "log" || k === "hist" ? [] : away, k); r.want[k] = v === undefined ? null : JSON.stringify(v); }); lone = lone.concat(away.map(hid)); delete r.all; if (r.st === "new" && away.length) return;
       }
       if (!r.all && r.st === "new") r.all = over(null, { set: r.want }).s;
@@ -491,11 +499,11 @@ var LIVE = (function () {
   /* ---------- 1 decision that lies in several fields ----------
      Where an item stands, the client's yes, what was approved, the client price, the option, the supplier pick, the signed paper and the booking are 1 decision. When 2 people changed
      something in it and do not agree, the version that was saved first keeps all of it, and mine goes into a message. Everything else of the item is put together as usual. */
-  var DEC = ["st", "prevSt", "why", "removedBy", "closedCard", "yes", "approved", "booked", "price", "priceAuto", "unitPrice", "markup", "svc", "pp", "basis", "follow", "nc", "optPick", "pick", "g", "paper", "preYes", "vo", "voOut", "prov"];
+  var DEC = ["st", "prevSt", "why", "removedBy", "closedCard", "yes", "approved", "booked", "price", "priceAuto", "unitPrice", "markup", "svc", "pp", "basis", "follow", "nc", "optPick", "pick", "g", "paper", "preYes", "vo", "voOut", "prov", "pct", "pctOf", "direct", "full"];
   function byId(l) { var o = {}; (Array.isArray(l) ? l : []).forEach(function (x) { o[x.id] = x; }); return o; }
   /* the decision as 1 object. Invoiced and paid follow the supplier invoices, so they count as a yes. now: what the client price comes to, so a cost or a mark-up that moves it counts too */
   function decOf(s) {
-    var o = {}, x = byId(un(s.opts)); DEC.forEach(function (k) { var v = un(s[k]); if (v || v === 0) o[k] = v; }); if (o.st && o.st !== "quoted" && o.st !== "dropped") o.st = "confirmed";
+    var o = {}, x = byId(un(s.opts)); DEC.forEach(function (k) { var v = un(s[k]); if ((v || v === 0) && !(Array.isArray(v) && !v.length)) o[k] = v; }); if (o.st && o.st !== "quoted" && o.st !== "dropped") o.st = "confirmed";
     Object.keys(x).forEach(function (id) { o["opt " + id] = x[id].price === undefined ? null : x[id].price; }); if (who.money) try { o.now = linePrice(un1(s)); } catch (e) { o.now = NaN; } return o;
   }
   function parts(a, b) { return Object.keys(Object.assign({}, a, b)).filter(function (k) { return !same(a[k], b[k]); }); }
@@ -508,29 +516,44 @@ var LIVE = (function () {
     return { m: x, B: B, M: M, T: T, mine: mine, shut: moved === "shut", own: moved === "own", names: Object.assign({}, bo, mo), costs: byId((un(t.costs) || []).concat(un(m.costs) || [])) };
   }
   /* 1 part of a decision in words */
-  var DW = { st: "Where it is", why: "Reason", yes: "Client's yes", approved: "Approved", booked: "Booking", unitPrice: "Price of 1", markup: "Mark-up", svc: "Service charge", pp: "Service charge on top", basis: "Price set by", priceAuto: "Price follows our cost until the yes", follow: "Price keeps following our cost", nc: "Not charged", optPick: "Option", pick: "Supplier", paper: "Signed paper", vo: "Variation order", voOut: "Variation order sent", prov: "Draws from", now: "Client price" };
+  var DW = { st: "Where it is", why: "Reason", yes: "Client's yes", approved: "Approved", booked: "Booking", unitPrice: "Price of 1", markup: "Mark-up", svc: "Service charge", pp: "Service charge on top", basis: "Price set by", priceAuto: "Price follows our cost until the yes", follow: "Price keeps following our cost", nc: "Not charged", optPick: "Option", pick: "Supplier", paper: "Signed paper", vo: "Variation order", voOut: "Variation order sent", prov: "Draws from", pct: "Percentage", pctOf: "Percentage of", direct: "Client pays direct", full: "Full price shown", now: "Client price" };
   function decWord(k, v, c, job) {
     var amt = function (p) { return typeof p !== "number" ? "" : who.money ? cp(p, job) : "(hidden)"; }, file = function (f) { return f ? "file " + String(f).split("/").pop() : ""; }, all = function (a) { return a.filter(Boolean).join(", "); };
     if (v === undefined || v === null || v === "" || v === false) return k === "now" || k.slice(0, 4) === "opt " ? "no price" : "nothing"; if (v === true) return "yes";
-    if (k === "now" || k === "unitPrice" || k.slice(0, 4) === "opt ") return amt(v); if (k === "yes") return all([v.how, dShort(v.date), file(v.file)]); if (k === "approved") return all([v.sup, v.w, amt(v.price), dShort(v.date)]) || "yes";
+    if (k === "now" || k === "unitPrice" || k === "full" || k.slice(0, 4) === "opt ") return amt(v); if (k === "pctOf") return v.map(function (id) { return itemById(id) ? sn(itemById(id)) : "a line that is gone"; }).join(", "); if (k === "yes") return all([v.how, dShort(v.date), file(v.file)]); if (k === "approved") return all([v.sup, v.w, amt(v.price), dShort(v.date)]) || "yes";
     if (k === "booked") return all([dShort(v.date), v.terms, file(v.file), v.exception]); if (k === "st") return ST[v] || v; if (k === "optPick") return (c.names[v] || {}).label || "another option"; if (k === "pick") return c.costs[v] ? supName(c.costs[v]) : "another quote";
-    if (k === "paper") return (paperOf(job, v) || {}).no || "a signed paper"; if (k === "prov") return provName(job, v); if (k === "voOut") return all([v.no, dShort(v.date)]); if (k === "basis") return v === "unit" ? "quantity" : "total"; return k !== "markup" && k !== "svc" ? String(v) : who.money ? v + "%" : "(hidden)";
+    if (k === "paper") return (paperOf(job, v) || {}).no || "a signed paper"; if (k === "prov") return provName(job, v); if (k === "voOut") return all([v.no, dShort(v.date)]); if (k === "basis") return v === "unit" ? "quantity" : "total"; return k !== "markup" && k !== "svc" && k !== "pct" ? String(v) : who.money ? v + "%" : "(hidden)";
   }
   /* a signed paper has a line for each item on it: mine goes from the paper I put it on, and theirs is back on the paper I took it off */
   function paperLine(c, it) {
-    if (c.mine.indexOf("paper") < 0) return; var id = c.T.paper, p = c.M.paper && paperOf(it.job, c.M.paper), s = id && S.get(K("papers", id)), q = s && paperOf(it.job, id), set = function (x, f) { x.lines = f; x.amt = r2(sum(f, function (y) { return y.kind === "opt" ? 0 : y.amt || 0; })); };
+    var id = c.T.paper, p = c.M.paper && paperOf(it.job, c.M.paper), s = id && S.get(K("papers", id)), q = s && paperOf(it.job, id), set = function (x, f) { x.lines = f; x.amt = r2(sum(f, function (y) { return y.kind === "opt" ? 0 : y.amt || 0; })); };
+    /* mine was a correction of its line: the line goes back with it */
+    if (c.mine.indexOf("paper") < 0) { var l0 = q && (un(s.s.lines) || []).filter(function (x) { return x.item === it.id; }); if (l0 && l0.length === 1 && (q.lines || []).some(function (x) { return x.id === l0[0].id && !same(x, l0[0]); })) set(q, q.lines.map(function (x) { return x.id === l0[0].id ? l0[0] : x; }));
+      /* what I did later stands on the item: its line, the paper and the copy say the same as the item */
+      var on = c.own ? paperLinesOf(it).filter(function (o) { return o.p.id === it.paper && typeof it.price === "number" && o.x.amt !== it.price; }) : []; if (on.length) fixPaperLine(it, on); return; }
     if (p && p.lines && c.M.paper !== id) set(p, p.lines.filter(function (x) { return x.item !== it.id; })); if (!s) return; s = un1(s.s);
     if (!q) { putIn("papers", id, it.job, s); set(s, (s.lines || []).filter(function (x) { var y = x.item && itemById(x.item); return !x.item || (y && (y.paper === id || x.kind === "opt")); })); }
     else if (!(q.lines || []).some(function (x) { return x.item === it.id; })) set(q, (q.lines || []).concat((s.lines || []).filter(function (x) { return x.item === it.id; })));
   }
   /* after the records are put together: the steps and the status follow the decision that stays, and mine is shown so it can be recorded again. mask takes amounts out of old words */
   function decided(l, mask) {
+    var jobs = {};
     l.forEach(function (c) {
       var it = find("items", c.id); if (!it) return; paperLine(c, it); if (!isYes(it)) { untick(it, "yes"); putBack(it); } if (!it.booked) untick(it, "book"); syncStatus(it); hist(it, "A change of the price, the yes or the booking was not kept: " + (c.shut ? "client prices are hidden from " + P(who.person) + " now" : c.own ? "it was changed once more later" : "someone else had just changed the item"));
       var ks = c.mine.concat(["st", "now"].filter(function (k) { return c.mine.indexOf(k) < 0 && !same(c.B[k], c.T[k]); })).filter(function (k) { return DW[k] || k.slice(0, 4) === "opt "; }), span = function (w, k, v) { return '<span class="lvn-v"><i>' + w + "</i>" + esc(mask(decWord(k, v, c, it.job))) + "</span>"; };
-      tell("mix", cap(nameOf("items", it)) + (c.shut ? ": your change is not saved, because you no longer see client prices." : c.own ? " was changed by you once more, later. The newest is kept, and this older change is not saved." : " was changed by someone else at the same moment. Theirs is kept, and yours is not saved."), '<ul class="lvn-l">' + ks.map(function (k) { return "<li><b>" + esc(DW[k] || "Price of " + ((c.names[k.slice(4)] || {}).label || "an option")) + "</b>" + (c.B[k] === "\u0000" ? "" : span("Before", k, c.B[k])) + span("Yours", k, c.M[k]) + span("Now", k, c.T[k]) + "</li>"; }).join("") + "</ul>" + (who.money ? "" : "<span>You do not see its client price"+(c.shut ? "" : ", and it may have changed") + ". Ask someone who sees client prices first.</span>") + "<span>To record yours, open the item and do it again.</span>", "Open the item", function () { if (itemById(c.id)) itemDlg(c.id); }, { raw: true, mine: true, opens: true, stays: true, of: "items|" + c.id + "|decision" });
+      tell("mix", cap(nameOf("items", it)) + (c.shut ? ": your change is not saved, because you no longer see client prices." : c.own ? " was changed by you once more, later. The newest is kept, and this older change is not saved." : " was changed by someone else at the same moment. Theirs is kept, and yours is not saved."), '<ul class="lvn-l">' + ks.map(function (k) { return "<li><b>" + esc(DW[k] || "Price of " + ((c.names[k.slice(4)] || {}).label || "an option")) + "</b>" + (c.B[k] === "\u0000" ? "" : span("Before", k, c.B[k])) + span("Yours", k, c.M[k]) + span("Now", k, c.T[k]) + "</li>"; }).join("") + "</ul>" + (who.money ? "" : "<span>You do not see its client price"+(c.shut ? "" : ", and it may have changed") + ". Ask someone who sees client prices first.</span>") + "<span>To record yours, open the item and do it again.</span>", "Open the item", function () { if (itemById(c.id)) itemDlg(c.id); }, { raw: true, mine: true, opens: true, stays: true, of: "items|" + c.id + "|decision" }); jobs[it.job] = 1;
+    });
+    mendCopies(jobs);
+  }
+  /* an item can reach this page before its paper does. When I corrected its price and that is not saved yet, its line on the paper gets the same price */
+  function mendLines(k) {
+    if (canMoney()) D.items.forEach(function (it) {
+      var s = it.job === k && it.paper && isYes(it) && typeof it.price === "number" && S.get(K("items", it.id)); if (!s || un(s.s.price) === it.price) return;
+      var on = paperLinesOf(it).filter(function (o) { return o.p.id === it.paper && o.x.amt !== it.price; }); if (on.length) fixPaperLine(it, on);
     });
   }
+  /* the fixed copies of these jobs say what the papers say now, after 2 changes were put together. A paper that is back has a copy again */
+  function mendCopies(jobs) { Object.keys(jobs).forEach(function (k) { mendLines(k); copySync(k, "Someone else had just changed the item", "", true); copyBack(k); }); }
   /* 1 record put together: b is what my work stood on, m what I want, t what is there now, all whole and in texts. The only way for what comes in, a save whose answer was lost, and kept work */
   function blend(kind, id, cur, b, m, t, moved, lost, decs, newer, again) {
     newer = newer || []; if (moved !== "shut" && kind === "items" && newer.some(function (d) { return parts(decOf(d.o), decOf(d.n)).length; })) moved = "own";
@@ -577,7 +600,9 @@ var LIVE = (function () {
       var cur = c.kind === "items" && c.all && find("items", c.id), laid = function (x) { var y = Object.assign({}, c.all); Object.keys(c.keys).forEach(function (k) { if (own(x, k)) y[k] = x[k]; else delete y[k]; }); return y; };
       if (cur && clash(laid(c.n), laid(c.o), texts("items", cur), false)) held = nameOf("items", cur);
     }); if (held) return "Nothing was undone: someone else has changed " + held + " since.";
-    var kinds = {}, left = revert(e.chg, kinds); sort(kinds); tidy(); scan("undo"); soon();
+    /* a copy of a sent or signed paper is never taken out again: it is marked as undone */
+    var jobs = {}, chg = new Map(); e.chg.forEach(function (c, key) { if (c.job && (c.kind === "copies" || c.kind === "papers" || c.kind === "items")) jobs[c.job] = 1; if (c.kind === "copies") return; chg.set(key, c); });
+    var kinds = {}, left = revert(chg, kinds); sort(kinds); tidy(); Object.keys(jobs).forEach(copyUndo); scan("undo"); soon();
     return left ? "Undone, except for " + (left === 1 ? "1 part" : left + " parts") + " that someone else has changed since." : "";
   }
   function laid(x, keys) { var y = {}; Object.keys(keys).forEach(function (k) { if (own(x, k)) y[k] = x[k]; }); return y; }
@@ -784,7 +809,7 @@ var LIVE = (function () {
   /* box: the entries sit in a box {id, x} made by mergeList; without it they carry their own id */
   function mergeIds(b, m, t, path, lost, box) {
     var ix = function (a) { var o = {}; a.forEach(function (x) { o[x.id] = x; }); return o; }, B = ix(b), M = ix(m), T0 = ix(t), v = function (e) { return e && box ? e.x : e; }, ids = function (a, x) { return a.filter(function (e) { return x[e.id]; }).map(function (e) { return e.id; }); };
-    var mSame = same(ids(m, B), ids(b, M)), tSame = same(ids(t, B), ids(b, T0)), ord0 = t, out = [], tail = !!who && who.role === "freelancer", spot = function (e) { return box ? "@" + t.indexOf(e) : "#" + e.id; };
+    var mSame = same(ids(m, B), ids(b, M)), tSame = same(ids(t, B), ids(b, T0)), ord0 = t, out = [], tail = (!!who && who.role === "freelancer") || path[0] === "fix" /* the corrections of a fixed copy: the database takes a new one at the end only */, spot = function (e) { return box ? "@" + t.indexOf(e) : "#" + e.id; };
     /* both put the same list in another order */
     if (!mSame && tSame) ord0 = sortLike(t, m); else if (!mSame && !box && !same(ids(m, T0), ids(t, M))) lost.push({ path: path.concat("~order"), mine: m.map(function (e) { return e.id; }), theirs: t.map(function (e) { return e.id; }) });
     ord0.forEach(function (e) {
@@ -886,7 +911,16 @@ var LIVE = (function () {
     });
     /* an invoice with another date, number or supplier: its card may have been put together before the invoice came */
     fresh.forEach(function (f) { var v = f.kind === "supInv" && f.base.s.id && find(f.kind, f.id); if (v && v.payCard && ["due", "no", "sup"].some(function (k) { return !sameText(f.base.s[k], JSON.stringify(v[k])); })) { rest.push([v.payCard, ""]); put = true; } });
-    if (put) { sort(kinds); tidy(); settleRest(); } decided(decs, String);
+    if (put) { sort(kinds); tidy(); settleRest(); }
+    /* I deleted a paper that someone else had just changed, so it is still here: then its items are still on it too */
+    lostAll.forEach(function (x) {
+      if (!x.delMine || x.kind !== "papers") return; D.items.forEach(function (it) {
+        var s = S.get(K("items", it.id)), c; if (!s || un(s.s.paper) !== x.id || it.paper === x.id) return;
+        c = clash(s.s, texts("items", it), s.s, "own"); if (!c) return; c.id = it.id; c.own = false; decs.push(c); graft(it, un1(c.m));
+      });
+    }); decided(decs, String);
+    /* work on a signed line that is still on this page, or the last correction of it was mine: only the page that did it mends the copy */
+    var on = {}; fresh.forEach(function (f) { if (f.mine && ["items", "papers", "copies"].indexOf(f.kind) >= 0) on[f.job] = 1; }); if (kinds.items || kinds.papers) W.forEach(function (w, key) { var s = S.get(key); if (w.kind === "copies" && (!s || changed(s.s, w.s).length)) on[w.job] = 1; else if (w.kind === "copies" && fresh.some(function (f) { return f.job === w.job && (f.kind === "papers" || f.kind === "items"); }) && ((un(w.s.fix) || []).slice(-1)[0] || {}).who === who.person) on[w.job] = 1; }); mendCopies(on);
     DONE = LR("done"); if (keepTicks()) soon(); scan(true);
     if (lostAll.length) say(lostAll);
     if (redo) checkMe();
@@ -996,6 +1030,7 @@ var LIVE = (function () {
     needs_price: "This yes fixes a client price that is hidden from you, so a person with the client price tick must record this one.",
     open_file: "A signed paper or an invoice is stored apart from other files. Open the file, choose its kind again and save, or upload it again as that kind.",
     own_login: "It is your own sign-in. Another Admin can change it.",
+    fixed_copy: "The copy of a paper that was sent or signed does not change.", no_used: "This number is used on another job already. Type another number.",
     not_allowed: "Your role does not allow this.", bad_who: "It is written in someone else's name.", no_job: "Its job is no longer there.", not_found: function (r) { return r.field === "sup" ? "Its supplier was deleted. Pick another one." : r.field === "client" ? "Its client was deleted. Pick another one." : "It is no longer there."; },
     in_use: function (r) { var n = r.count || 0; return n === 1 ? "1 record still belongs to it. Move or delete that one first." : (n ? n + " records" : "Other records") + " still belong to it. Move or delete those first."; }, too_big: "It is too long for 1 record. Make it shorter or add it as a file.",
     twice: "It was sent twice in 1 go. Do it once more.", bad_value: "A part of it has a form the database does not take.", bad_kind: "The database does not know this kind of record.", bad_id: "Its number is not one the database takes.", bad_key: "It has a part the database does not know.", bad_op: "The database did not understand the change."
@@ -1069,11 +1104,11 @@ var LIVE = (function () {
     var i = undoStack.indexOf(st.e); if (i >= 0 && !st.e.chg.size) undoStack.splice(i, 1);
   }
   /* ---------- words for a person ---------- */
-  var KW = { settings: "the rules", template: "the job standard", options: "a list in Settings", lists: "the board lists", people: "a person", clients: "a client", jobs: "a job", suppliers: "a supplier", pastJobs: "a past job", quotes: "a quote", items: "an item", cards: "a card", supInv: "a supplier invoice", papers: "a signed paper", cinvoices: "a client invoice", files: "a file", notes: "a note" };
+  var KW = { settings: "the rules", template: "the job standard", options: "a list in Settings", lists: "the board lists", people: "a person", clients: "a client", jobs: "a job", suppliers: "a supplier", pastJobs: "a past job", quotes: "a quote", items: "an item", cards: "a card", supInv: "a supplier invoice", papers: "a signed paper", cinvoices: "a client invoice", copies: "a copy of a paper", files: "a file", notes: "a note" };
   var FW = { n: "name", name: "name", short: "short name", full: "full name", title: "title", desc: "description", due: "date", owner: "owner", list: "list", members: "members", steps: "steps", comments: "comments", files: "files", price: "price", qn: "how many", qty: "how many", ov: "typed cost", pick: "picked quote", st: "where it is", cat: "category", sec: "section", needBy: "needed by", orderBy: "order by", yes: "client's yes", booked: "booking", costs: "cost lines", extras: "extra costs", opts: "options", unitPrice: "unit price", markup: "mark-up", stage: "stage", stages: "stage dates", checks: "checks", dates: "event dates", lead: "lead", team: "team", won: "date won", note: "note", t: "text", label: "name", kind: "kind", phone: "phone", email: "email", mobile: "mobile", role: "role", contacts: "contacts", tags: "tags", cats: "categories", terms: "terms", lead2: "lead time", lines: "lines", total: "total", net: "amount before GST", gst: "GST", no: "number", date: "date", rate: "rate", cur: "currency", pays: "payments", rec: "money received", valid: "valid until", v: "list", asked: "asked by", done: "done tick", na: "not needed", round: "round", y: "yes", again: "can repeat", g: "heading", words: "words that suggest it", amt: "amount", w: "what it is", d: "text" };
   function nameOf(kind, r) {
     if (!r) return KW[kind] || "a record"; if (kind === "settings" || kind === "template" || kind === "lists" || kind === "options") return KW[kind];
-    if (kind === "cards") return String(r.title || "a card").split("|")[0].trim(); if (kind === "items") return sn(r) || "an item"; if (kind === "jobs") return r.short || r.name || "a job"; if (kind === "supInv" || kind === "papers" || kind === "cinvoices") return r.no ? (kind === "supInv" ? "invoice " : "") + r.no : KW[kind];
+    if (kind === "cards") return String(r.title || "a card").split("|")[0].trim(); if (kind === "items") return sn(r) || "an item"; if (kind === "jobs") return r.short || r.name || "a job"; if (kind === "supInv" || kind === "papers" || kind === "cinvoices" || kind === "copies") return r.no ? (kind === "supInv" ? "invoice " : kind === "copies" ? "the copy of " : "") + r.no : KW[kind];
     if (kind === "quotes") return "a quote from " + ((D.suppliers[r.sup] || {}).name || "a supplier"); if (kind === "notes") return r.t ? "the note \u201c" + (r.t.length > 40 ? r.t.slice(0, 38) + "\u2026" : r.t) + "\u201d" : "a note"; return r.name || r.label || KW[kind];
   }
   function fieldOf(path) { if (path[0] === "~ord") return "place in the list"; for (var i = path.length - 1; i >= 0; i--) if (typeof path[i] === "string" && path[i].charAt(0) !== "#" && FW[path[i]]) return (path[path.length - 1] === "~order" ? "order of the " : "") + FW[path[i]]; return "a detail"; }
@@ -1179,8 +1214,8 @@ var LIVE = (function () {
     if (!canMoney()) return false; if (inp.id === "sg_file" || inp.id === "jf_qfile") return true;
     var kd = el("f_kind"); if (kd && dlg.contains(kd) && dlg.contains(inp)) return moneyKind(kd.value);
     if (inp.id === "si_file" || inp.id === "qh_file") return false;
-    /* the forms under Money in, and the client's yes */
-    return !!(el("f_net") || el("f_rest") || el("f_cnet") || el("f_how") && inp.id === "f_file");
+    /* the forms under Money in, the client's yes, and a variation order as it was sent */
+    return !!(el("f_net") || el("f_rest") || el("f_cnet") || el("f_how") && inp.id === "f_file" || inp.id === "f_vofile");
   }
   function kindForm(inp) { var kd = el("f_kind"); return !!(kd && dlg.contains(kd) && dlg.contains(inp)); }
   /* A picked file only gets its place here. It goes up when the form is saved: see hold() */
@@ -1378,7 +1413,7 @@ var LIVE = (function () {
       problem(offline(e) ? "No internet" : "The records did not load", offline(e) ? "The app needs the internet to open. Check the connection and try again." : "The database did not answer as it should. Try again in a minute.", open); if (!offline(e) && window.console) console.warn("load: " + (e && e.message));
     });
   }
-  function empty() { return { version: 7, people: {}, clients: {}, jobs: {}, suppliers: {}, pastJobs: [], quotes: [], items: [], cards: [], supInv: [], clientMoney: {}, files: {}, notes: {}, warnings: {}, options: {}, lists: [] }; }
+  function empty() { return { version: 7, people: {}, clients: {}, jobs: {}, suppliers: {}, pastJobs: [], quotes: [], items: [], cards: [], supInv: [], clientMoney: {}, files: {}, notes: {}, copies: {}, warnings: {}, options: {}, lists: [] }; }
   function build(r) {
     var rows = knownKinds(r.rows).map(numbered), has = function (k) { return rows.some(function (x) { return x.kind === k && !x.gone; }); };
     S.clear(); W.clear(); O.clear(); GONE.clear(); SENT.clear(); FLY = null; refusals = {}; tries = 0; waiting = []; undoStack.length = 0; stuck = ""; cursor = r.seq || 0;
