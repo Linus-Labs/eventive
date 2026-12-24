@@ -438,7 +438,7 @@ var LIVE = (function () {
     };
     /* 1 record that does not fit never holds up the others: it stays on the device */
     (y.recs || []).forEach(function (r) { try { one(r); } catch (e) { odd.push(r); if (window.console) console.warn("kept work: " + (e && e.message)); } });
-    if (y.recs && y.recs.length) { sort(kinds); tidy(); decided(decs, hid); scan(true); if (lost.length) say(lost); if (again.length) say(again, false, true); }
+    if (y.recs && y.recs.length) { sort(kinds); tidy(); settleRest(); decided(decs, hid); scan(true); if (lost.length) say(lost); if (again.length) say(again, false, true); }
     var f = y.drafts || {}, nd = state.noteD, free = !canCost();
     if (f.note) { if (amt(f.note.t)) lone.push(hid(f.note.t)); else if (!D.jobs[f.note.job] || free || (nd && nd.t && nd.job !== f.note.job)) lone.push(f.note.t); else if (nd && nd.t) nd.t += "\n" + f.note.t; else state.noteD = f.note; }
     if (f.add) { if (amt(f.add.title)) lone.push(hid(f.add.title)); else if (free || (state.addBox && state.addBox.title)) lone.push(f.add.title); else state.addBox = f.add; }
@@ -473,7 +473,7 @@ var LIVE = (function () {
   function stepTo(ns) { return ns && (ns.who || ns.due) ? " (" + [ns.who ? P(ns.who) : "", ns.due ? dShort(ns.due) : ""].filter(Boolean).join(", ") + ")" : ""; }
   /* may this typed text go back in its box: the step or comment is still there, and this person may change it */
   function fits(c, k) {
-    var two = k.slice(0, 2), has = function (a) { return (a || []).some(function (x) { return x.id === k.slice(2); }); }; if ((two === "s:" && !has(c.steps)) || (two === "c:" && !has(c.comments))) return false;
+    var two = k.slice(0, 2), has = function (a) { return (a || []).some(function (x) { return x.id === k.slice(2); }); }; if ((two === "s:" && !has(c.steps)) || (k.slice(0, 3) === "ch:" && !c.steps.some(function (x) { return x.id === k.slice(3); })) || (two === "c:" && !has(c.comments))) return false;
     return (canCost() || k === "comment" || two === "c:") && (who.money || String(txtBase(c, k)).indexOf("(hidden)") < 0);
   }
   /* 2 windows had text for the same card. 2 comments become 1; of 2 texts for the same place the card keeps 1 and the other is shown to copy */
@@ -543,7 +543,7 @@ var LIVE = (function () {
         l.forEach(function (x) { if (!l0.some(function (y) { return same(x.path, y.path) && same(x.mine, y.mine); })) again.push({ key: key, kind: kind, id: id, path: x.path, mine: x.mine, theirs: x.theirs, label: nameOf(kind, cur) }); });
       }); b = b1; m = m1;
     });
-    changed(b, m).forEach(function (k) { put1(kind, id, cur, k, b[k], m[k], t[k], key, lost); }); dress(kind, cur); if (kind === "cinvoices") twiceSay(key, id, b, m, t);
+    changed(b, m).forEach(function (k) { put1(kind, id, cur, k, b[k], m[k], t[k], key, lost); }); if (kind === "cards") settleCard(cur, b, m, t, lost, key); dress(kind, cur); if (kind === "cinvoices") twiceSay(key, id, b, m, t);
   }
   /* 2 people wrote down the same bank payment before they saw each other's record. Both stay on the invoice; it is asked, and the row itself says so until 1 is gone */
   function twiceSay(key, id, b, m, t) {
@@ -559,7 +559,7 @@ var LIVE = (function () {
   }
   /* 1 field: b is what my work stood on, m what I want, t what is there now. All 3 are texts */
   function put1(kind, id, cur, k, b, m, t, key, lost) {
-    if (sameText(m, b) || sameText(m, t)) return; var miss = [], v = merge(un(b), un(m), un(t), [k], miss); miss.forEach(function (x) { lost.push({ key: key, kind: kind, id: id, path: x.path, mine: x.mine, theirs: x.theirs, label: nameOf(kind, cur) }); });
+    if (sameText(m, b) || sameText(m, t)) return; var miss = [], v = kind === "cards" && k === "title" ? mergeTitle(un(b), un(m), un(t), miss) : merge(un(b), un(m), un(t), [k], miss); miss.forEach(function (x) { lost.push({ key: key, kind: kind, id: id, path: x.path, mine: x.mine, theirs: x.theirs, label: nameOf(kind, cur) }); });
     if (same(v, un(t)) && (v === undefined) === (un(t) === undefined)) return;
     if (kind === "options") graftVal(D.options[id], v || []); else if (kind === "lists") graftVal(D.lists, v || []); else if (v === undefined) delete cur[k]; else cur[k] = graftVal(cur[k], v);
   }
@@ -580,6 +580,23 @@ var LIVE = (function () {
     var kinds = {}, left = revert(e.chg, kinds); sort(kinds); tidy(); scan("undo"); soon();
     return left ? "Undone, except for " + (left === 1 ? "1 part" : left + " parts") + " that someone else has changed since." : "";
   }
+  function laid(x, keys) { var y = {}; Object.keys(keys).forEach(function (k) { if (own(x, k)) y[k] = x[k]; }); return y; }
+  /* My Changes asked is taken back while someone else asked for the same round, or for the next one since: the round and the open steps stay, only my own words go. Gives what the steps go back to */
+  function stillAsked(c, cs) {
+    var was = byId(un(c.o.steps)), now = byId(un(cs.steps)), held = false, l = (un(c.n.steps) || []).map(function (s) {
+      var mine = (s.rb || []).filter(function (x) { return ((was[s.id] || {}).rb || []).indexOf(x) < 0; }); if (!mine.length || !now[s.id]) return s;
+      if (!((now[s.id].round || 1) > (s.round || 1)) && !mine.some(function (x) { return (now[s.id].rb || []).some(function (y) { return y !== x && y.split(":")[0] === x.split(":")[0]; }); })) return s;
+      held = true; s = Object.assign({}, s, { rb: s.rb.filter(function (x) { return mine.indexOf(x) < 0; }) }); if (!s.rb.length) delete s.rb; return s;
+    }); return held ? Object.assign({}, c.o, { steps: JSON.stringify(l) }) : c.o;
+  }
+  /* I picked a kind of work and take it back, while someone else picked the same one or has worked on its steps since: the kind and its steps stay */
+  function kindHeld(c, cs, o) {
+    var of = function (x) { var y = un(x.title); return typeof y === "string" ? kindOf({ title: y }) : ""; }, n = own(c.keys, "title") && own(c.keys, "steps") ? of(c.n) : ""; if (!n || n === of(c.o) || of(cs) !== n) return o;
+    var had = un(c.n.log) || [], ids = kindSteps(n).map(function (d) { return d.id; }), mine = byId(un(c.n.steps)), say1 = "Kind of work set to " + n;
+    var picked = (un(cs.log) || []).some(function (e) { return e.who !== who.person && (e.t === say1 || [" (", ":", ","].some(function (x) { return e.t.indexOf(say1 + x) === 0; })) && !had.some(function (h) { return same(h, e); }); });
+    var worked = (un(cs.steps) || []).some(function (s) { return ids.indexOf(s.k) >= 0 && mine[s.id] && !same(mine[s.id], s); }); if (!picked && !worked) return o;
+    var x = Object.assign({}, o); ["title", "steps", "log"].forEach(function (k) { if (own(c.n, k)) x[k] = c.n[k]; }); return x;
+  }
   /* takes changes out of D again and leaves everything that came after them */
   function revert(chg, kinds) {
     var left = 0;
@@ -596,20 +613,21 @@ var LIVE = (function () {
         var d = {}, h = (S.get(key) || GONE.get(key) || {}).h; Object.keys(c.was).forEach(function (k) { d[k] = JSON.parse(c.was[k]); }); if (h !== undefined) d._h = copy(h); putIn(c.kind, c.id, c.job, dress(c.kind, d)); return;
       }
       if (!cur) { left++; return; }
-      var o = c.o;
+      var o = c.kind === "cards" && own(c.keys, "steps") ? stillAsked(c, cs) : c.o; if (c.kind === "cards") o = kindHeld(c, cs, o); if (o !== c.o) left++; var pre = o;
       Object.keys(c.keys).forEach(function (k) {
         var was = own(o, k) ? o[k] : undefined, mine = own(c.n, k) ? c.n[k] : undefined, now = cs[k];
         if (sameText(now, mine)) { if (was === undefined) delete cur[k]; else cur[k] = graftVal(cur[k], JSON.parse(was)); return; }
-        var lost = [], m = merge(un(mine), un(was), un(now), [k], lost); if (lost.length) left++;
+        var lost = [], m = c.kind === "cards" && k === "title" ? mergeTitle(un(mine), un(was), un(now), lost) : merge(un(mine), un(was), un(now), [k], lost); if (lost.length) left++;
         if (m === undefined) delete cur[k]; else cur[k] = graftVal(cur[k], m);
       });
+      if (c.kind === "cards") settleCard(cur, Object.assign({}, cs, laid(c.n, c.keys)), Object.assign({}, cs, laid(pre, c.keys)), cs, null, "");
       dress(c.kind, cur);
       /* the database ended the sign-in with that change; it is joined again with the change back */
       if (c.kind === "people" && (own(c.keys, "email") || own(c.keys, "left")) && String(cur.email || "").trim() && !cur.left) links[c.id] = 1;
       if (c.kind === "options") D.options[c.id] = cur.v; if (c.kind === "lists") D.lists = cur.v;
       if (c.no !== undefined && O.get(key) === c.no) O.set(key, c.oo);
     });
-    return left;
+    settleRest(); return left;
   }
   /* ---------- putting 2 people's changes together ----------
      b is what both started from, m is mine, t is theirs. Where both changed the same thing, theirs stays and it is noted in lost. */
@@ -623,6 +641,118 @@ var LIVE = (function () {
     if (Array.isArray(m) && Array.isArray(t)) return mergeList(Array.isArray(b) ? b : [], m, t, path, lost);
     lost.push({ path: path, mine: copy(m), theirs: copy(t) }); return t;
   }
+  /* ---------- the steps of a card, when 2 people changed them at the same moment ----------
+     A tick, its person and its date are 1 set, and so is what the kind of work gave a step: they come from 1 of the 2, never half from each. A round never goes down.
+     The item of a step and what it ticks there are 1 set too. It follows the one who changed the item, and a tick that was made for the old item does not go to the new one: settleCard keeps it. */
+  function cut(x, ks) { var o = {}; ks.forEach(function (k) { if (x[k] !== undefined) o[k] = x[k]; }); return o; }
+  function mergeStep(b, m, t, path, lost) {
+    var B = isObj(b) ? b : {}, m1 = Object.assign({}, m), t1 = Object.assign({}, t), LK = ["item", "act"], moved = function (x) { return (x.item || "") !== (B.item || ""); };
+    if ((moved(m) || moved(t)) && !same(cut(m, LK), cut(t, LK))) {
+      var win = moved(t) ? t : m, lose = win === t ? m1 : t1, ks0 = LK.concat(win.item && lose.done && !B.done ? ["done", "doneAt", "doneBy", "t", "orig"] : []);
+      if (!same(cut(win, LK), cut(B, LK))) ks0.forEach(function (k) { if (own(B, k)) lose[k] = B[k]; else delete lose[k]; });
+    }
+    /* a yes or a booking writes itself behind the words of the step. When the other changed those words at the same moment, it stands behind the new words, and those are the ones that come back when it is taken off */
+    [[m1, t1], [t1, m1]].forEach(function (p) {
+      var x = p[0], y = p[1]; if (B.done || !x.done || y.done || !x.orig || x.orig !== (B.orig || B.t) || String(x.t).indexOf(x.orig) || y.t === B.t || y.orig !== B.orig) return; y.t = y.t + String(x.t).slice(x.orig.length); y.orig = y.t.slice(0, y.t.length - (x.t.length - x.orig.length)); x.t = y.t; x.orig = y.orig;
+    });
+    [["done", "doneAt", "doneBy"], MARKS].forEach(function (ks, i) {
+      var b0 = cut(B, ks), m0 = cut(m1, ks), t0 = cut(t1, ks); if (same(b0, m0) || same(b0, t0) || same(m0, t0)) return;
+      ks.forEach(function (k) { if (own(B, k)) m1[k] = B[k]; else delete m1[k]; }); if (!i && !!m.done !== !!t.done) lost.push({ path: path.concat("done"), mine: !!m.done, theirs: !!t.done });
+    });
+    if (m1.round && t1.round && m1.round !== t1.round) m1.round = t1.round = Math.max(m1.round, t1.round);
+    if (B.rb || m1.rb || t1.rb) { B = Object.assign({}, B, { rb: B.rb || [] }); m1.rb = m1.rb || []; t1.rb = t1.rb || []; }
+    var r = merge(B, m1, t1, path, lost); if (r.rb && !r.rb.length) delete r.rb; if (r.done && r.na && canCost()) delete r.na; /* ticked by 1 and not needed for the other: the tick counts */ return r;
+  }
+  /* The title holds the kind of work in front of the words. When 1 changed the kind and the other the words, both stay */
+  function mergeTitle(b, m, t, lost) {
+    var cut = function (x) { x = String(x || ""); var k = kindOf({ title: x }); return [k, k ? x.slice(k.length + 1).trim() : x]; }, B = cut(b), M = cut(m), T = cut(t), pick = function (i) { return M[i] === B[i] ? T[i] : T[i] === B[i] || M[i] === T[i] ? M[i] : null; };
+    if (M[0] === B[0] && T[0] === B[0]) return merge(b, m, t, ["title"], lost); var k = pick(0), w = pick(1); if (k === null || w === null) lost.push({ path: ["title"], mine: m, theirs: t }); if (k === null) k = T[0]; if (w === null) w = T[1]; return (k ? k + ": " : "") + w;
+  }
+  /* after the fields of a card are put together: a yes given while changes were asked is open again, and the steps follow the kind that is in the title now. b, m, t: the 3 cards in texts. */
+  var rest = [];
+  function settleCard(cur, b, m, t, lost, key) {
+    if (!cur || !Array.isArray(cur.steps)) return; var of = function (x) { return un(x.steps) || []; }, get = function (x, id) { return of(x).filter(function (s) { return s.id === id; })[0]; }, rnd = function (x, s) { return (get(x, s.id) || {}).round || 1; }, asks = function (x, s) { return rnd(x, s) > rnd(b, s); }, TICK = ["done", "doneAt", "doneBy"];
+    var onItem = function (s) { return !!s.item && (s.act === "yes" || s.act === "book"); }, setTick = function (s, x) { TICK.forEach(function (f) { if (x[f] !== undefined) s[f] = x[f]; else delete s[f]; }); };
+    /* both asked for changes: all ticks of that part were taken off when they asked, so a tick that 1 of them has there now is one of the new round, also when it looks like the old one */
+    cur.steps.forEach(function (y, i) {
+      if (!y.k || !(y.rb || []).length || !asks(m, y) || !asks(t, y)) return; var r = y.y ? [loopTo(cur, i), i] : runOf(cur, i), rm = rnd(m, y), rt = rnd(t, y);
+      if (r) cur.steps.slice(r[0], i + 1).forEach(function (s) {
+        if (!s.k || onItem(s)) return; var a = get(m, s.id) || {}, c = get(t, s.id) || {}, x = rm > rt ? a : rt > rm ? c : c.done ? c : a; setTick(s, x); if (!s.done) s.done = false; else if (canCost()) delete s.na;
+        if (lost && !!a.done === !!s.done) for (var j = lost.length - 1; j >= 0; j--) if (lost[j].key === key && lost[j].path && lost[j].path[1] === "#" + s.id && lost[j].path[2] === "done") lost.splice(j, 1);
+      });
+    });
+    cur.steps.forEach(function (s, i) {
+      if (!s.k || !s.y || !s.done || onItem(s) || (get(b, s.id) || {}).done) return;
+      [[m, t], [t, m]].forEach(function (p) {
+        if (!s.done || !(get(p[0], s.id) || {}).done || (get(p[1], s.id) || { done: true }).done) return;
+        if (!cur.steps.some(function (y, j) { return j >= i && y.y && asks(p[1], y) && !asks(p[0], y) && loopTo(cur, j) <= i; })) return;
+        if (p[0] === m && lost) lost.push({ key: key, kind: "cards", id: cur.id, path: ["steps", "#" + s.id, "done"], mine: true, theirs: false, label: nameOf("cards", cur), again: s.t });
+        if (canCost()) clog(cur, "Changes were asked at the same moment: the yes on \"" + s.t + "\" (ticked by " + P(s.doneBy) + ") is open again"); s.done = false; delete s.doneAt; delete s.doneBy; if (s.orig) s.t = s.orig;
+      });
+    });
+    /* a tick goes back whole, with its person and date, see mineBack */
+    (lost || []).forEach(function (x) { if (x.key !== key || !x.path || x.path[0] !== "steps" || x.path[2] !== "done" || x.again) return; var l = of(m), i = l.map(function (s) { return "#" + s.id; }).indexOf(x.path[1]); if (i >= 0) { x.tick = cut(l[i], TICK); x.round = roundOf({ steps: l }, i); } });
+    var word = function (x) { var y = un(x.title); return typeof y === "string" ? kindOf({ title: y }) : ""; }, k0 = word(b), moved = word(m) !== k0 || word(t) !== k0;
+    /* a tick that was made while someone else gave the step another item, or took it away with its kind */
+    var made = function (p, s) { var x = get(p, s.id); return x && x.done && !(get(b, s.id) || {}).done && !s.done && s.item && s.item !== x.item ? x : null; };
+    if (!canCost()) { /* a freelancer can bring no step back. The tick goes into the trail of the card, and the next page of someone on the staff puts it on the card: see keepTicks */
+      of(m).forEach(function (x) {
+        var w = get(b, x.id), s = cur.steps.filter(function (y) { return y.id === x.id; })[0]; if (!x.done || (w || {}).done || x.doneBy !== who.person || !(s ? made(m, s) : w && w.k && moved)) return;
+        if (!lost) return; for (var i = lost.length - 1; i >= 0; i--) if (lost[i].key === key && lost[i].path && lost[i].path[1] === "#" + x.id) lost.splice(i, 1);
+        cur.log = cur.log || []; cur.log.push({ at: nowStamp(), who: who.person, t: "Tick kept, the card was changed at the same moment: " + x.t, step: copy(x) });
+        tell("mix", "Your tick is kept.", cap(nameOf("cards", cur)) + " was changed by someone else at the same moment. Your tick on \u201c" + x.t + "\u201d comes back on the card by itself.", "", null, { of: key + "|" + x.id });
+      }); return;
+    }
+    cur.steps.slice().forEach(function (s) { [m, t].forEach(function (p) { var x = made(p, s); if (x) rest.push([cur.id, s.item, s.id, keepTick(cur, x, s)]); }); });
+    if (moved || kindMixed(cur)) {
+      /* a step of the old kind that 1 of them worked on stays, whoever was first; one nobody worked on goes without a word */
+      var logs = function (p, s) { return (un(p.log) || []).filter(function (e) { return e.t === "Step deleted: " + s.t; }).length; }, cutBy = function (s) { return logs(m, s) > logs(b, s); };
+      var off = []; for (var i = moved && lost ? lost.length - 1 : -1; i >= 0; i--) {
+        var x = lost[i], id = x.key === key && x.path && x.path.length === 2 && x.path[0] === "steps" ? String(x.path[1]).slice(1) : "", w = id && get(b, id); if (!w || !w.k) continue;
+        if (x.theirs === undefined && x.mine) { if (stepKept(cur, x.mine)) cur.steps.unshift(copy(x.mine)); lost.splice(i, 1); } else if (x.mine === undefined) { lost.splice(i, 1); if (word(m) === k0 || !word(m) || cutBy(w)) off.push(x); }
+      }
+      kindSettle(cur); off.forEach(function (x) { if (get({ steps: JSON.stringify(cur.steps) }, String(x.path[1]).slice(1))) lost.push(x); }); /* I deleted it, not my change of the kind, and it is still here: that is said */
+      var no = of(m).filter(function (s) { return s.na && !(get(b, s.id) || {}).na && !cur.steps.some(function (y) { return y.id === s.id; }); }).length;
+      if (lost && no) tell("mix", "Your Not needed went with the steps.", cap(nameOf("cards", cur)) + " got another kind of work at the same moment. " + (no === 1 ? "1 step you marked" : no + " steps you marked") + " Not needed " + (no === 1 ? "is" : "are") + " no longer on it.", "", null, { of: key + "|na" });
+    }
+    /* 1 gave the card to someone else and the other brought or skipped steps: no step that follows the owner stays with the old one */
+    var o0 = un(b.owner), to = [m, t].filter(function (p) { return un(p.owner) !== o0 && un(p.owner) === cur.owner; });
+    if (o0 && to.length) cur.steps.forEach(function (s) {
+      if (s.done || s.who !== o0 || !(s.na || (s.k && stepWho(Object.assign({}, cur, { owner: o0 }), s.r) === o0 && !to.some(function (p) { return (get(p, s.id) || {}).who === o0; })))) return; s.who = s.k ? stepWho(cur, s.r) : cur.owner;
+    });
+    /* the rest waits until the items and the invoices are put together too: an item whose steps gave way, and the title of a payment card */
+    var ids = function (p) { return of(p).filter(onItem).map(function (s) { return s.item; }); }, had = ids(b); ids(m).concat(ids(t)).forEach(function (l) { if (had.indexOf(l) < 0) rest.push([cur.id, l]); });
+    if (["title", "due"].some(function (k) { return !sameText(m[k], b[k]) || !sameText(t[k], b[k]); })) {
+      rest.push([cur.id, ""]); if (lost && payOfCard(cur.id) && (word(m) === k0 || word(t) === k0 || word(m) === word(t))) for (var j = lost.length - 1; j >= 0; j--) if (lost[j].key === key && lost[j].path && lost[j].path[0] === "title") lost.splice(j, 1);
+    }
+  }
+  function settleRest() {
+    rest.splice(0).forEach(function (r) {
+      var c = cardById(r[0]), l = r[1] && itemById(r[1]), v = r[1] ? null : payOfCard(r[0]); if (!c || !canCost()) return;
+      /* the item went and came back, and what was ticked for it counts on the item: then the tick was this step's own, and it needs no line of its own */
+      if (r[3]) {
+        var s = c.steps.filter(function (x) { return x.id === r[2]; })[0], y = c.steps.filter(function (x) { return x.id === r[3]; })[0]; if (!l || !s || !y || s.done || s.item !== l.id || !(s.act === "yes" ? isYes(l) : s.act === "book" && l.booked) || (y.orig || y.t) !== (s.orig || s.t)) return;
+        TICK1.concat("t", "orig").forEach(function (f) { if (y[f] !== undefined) s[f] = y[f]; }); s.given = null; c.steps.splice(c.steps.indexOf(y), 1); return;
+      }
+      if (v) c.title = payTitle(v, c);
+      if (l && l.card === c.id && !c.steps.some(function (s) { return s.item === l.id && (s.act === "yes" || s.act === "book"); })) itemStepsOn(c, l);
+    });
+  }
+  /* a tick whose step is about something else now stays on the card as a plain step that is done, above the step it was made on */
+  function keepTick(c, x, s) { var y = stepPlain(Object.assign(copy(x), { id: newId("s") })); delete y.item; delete y.act; c.steps.splice(s ? c.steps.indexOf(s) : 0, 0, y); return y.id; }
+  /* the ticks of freelancers that waited in the trail of a card. Every page of the staff does the same, so 2 at once make 1 step */
+  function keepTicks() {
+    var any = false; if (canCost()) D.cards.forEach(function (c) {
+      (c.log || []).forEach(function (e) {
+        var x = e.step; if (!isObj(x) || !x.id) return; delete e.step; any = true; var s = c.steps.filter(function (y) { return y.id === x.id; })[0], d = null;
+        if (/\(hidden\)|\(amount hidden\)/.test(x.t)) { D.options.kinds.forEach(function (o) { kindIds(o).forEach(function (y) { if (y.id === x.k) d = y; }); }); if (d) x.t = d.t; }
+        if (s && (s.done || (s.item || "") === (x.item || ""))) { if (!s.done) { TICK1.forEach(function (f) { s[f] = x[f]; }); delete s.na; } return; }
+        if (s) { x.id += "~t"; if (c.steps.some(function (y) { return y.id === x.id; })) return; stepPlain(x); delete x.item; delete x.act; c.steps.splice(c.steps.indexOf(s), 0, x); return; }
+        c.steps.unshift(x); if (kindOf(c)) kindSettle(c); else stepPlain(x);
+      });
+    }); return any;
+  }
+  var TICK1 = ["done", "doneAt", "doneBy"];
   function mergeList(b, m, t, path, lost) {
     var idd = function (a) { return a.every(function (x) { return isObj(x) && x.id; }); }, obj = function (a) { return a.every(isObj); };
     if (idd(b) && idd(m) && idd(t)) return mergeIds(b, m, t, path, lost, "");
@@ -660,7 +790,9 @@ var LIVE = (function () {
     ord0.forEach(function (e) {
       var be = B[e.id], me = M[e.id];
       if (!me) { if (!be || !same(be, e)) { out.push(e); if (be) lost.push({ path: path.concat(spot(e)), mine: undefined, theirs: copy(v(e)) }); } return; }
-      var r = merge(v(be), v(me), v(e), path.concat(spot(e)), lost); out.push(box ? { id: e.id, x: r } : r);
+      /* 2 people brought in the same step of a kind of work: what 1 of them filled in or ticked since then counts, not the empty one of the other */
+      if (!be && !box && (me.k || e.k) && (!me.k || !e.k || me.k === e.k)) { be = {}; Object.keys(e).forEach(function (k) { if (e[k] === false || e[k] === "" || e[k] === null) be[k] = e[k]; }); Object.keys(me).forEach(function (k) { if (me[k] === false || me[k] === "" || me[k] === null) be[k] = me[k]; }); }
+      var r = (!box && path.length === 1 && path[0] === "steps" ? mergeStep : merge)(v(be), v(me), v(e), path.concat(spot(e)), lost); out.push(box ? { id: e.id, x: r } : r);
     });
     m.forEach(function (e, i) {
       if (T0[e.id]) return; var be = B[e.id]; if (be) { if (!same(be, e)) lost.push({ path: path.concat(box ? "@-1" : "#" + e.id), mine: copy(v(e)), theirs: undefined }); return; }
@@ -699,7 +831,9 @@ var LIVE = (function () {
     if (!s) return !g || v >= g.ver; if (v !== s.ver) return v > s.ver;
     f = find(r.kind, r.id); return !sameRow(texts(r.kind, r.data || {}), s.s, r.kind) || (typeof r.ord === "number" && r.ord !== s.ord) || (!!f && !same(f._h, (r.data || {})._h));
   }
-  function arrive(rows) { /* a deletion also takes away a row that still waits: first the newest of each record, then what is news */
+  /* A record of a kind this page does not know: a newer app has it. It is left out: never shown, never sent back, never deleted */
+  function knownKinds(rows) { return (rows || []).filter(function (r) { return r && RANK.indexOf(r.kind) >= 0; }); }
+  function arrive(rows) { rows = knownKinds(rows); /* a deletion also takes away a row that still waits: first the newest of each record, then what is news */
     waiting = newest(waiting.concat(rows.map(numbered))).filter(news); drain(); }
   /* while a save is on its way the rows wait too, so what comes in is always put on a known state */
   var judging = false;
@@ -750,8 +884,10 @@ var LIVE = (function () {
       if (f.mine.ord === undefined || f.mine.ord === f.base.ord || f.mine.ord === f.ord || f.base.ord === undefined) return;
       if (f.ord === f.base.ord) O.set(f.key, f.mine.ord); else lostAll.push({ key: f.key, kind: f.kind, id: f.id, path: ["~ord"], mine: f.mine.ord, theirs: f.ord, label: nameOf(f.kind, ref), quiet: lostAll.slice(i0).some(function (x) { return x.path && x.path[0] === "list"; }) });
     });
-    if (put) { sort(kinds); tidy(); } decided(decs, String);
-    DONE = LR("done"); scan(true);
+    /* an invoice with another date, number or supplier: its card may have been put together before the invoice came */
+    fresh.forEach(function (f) { var v = f.kind === "supInv" && f.base.s.id && find(f.kind, f.id); if (v && v.payCard && ["due", "no", "sup"].some(function (k) { return !sameText(f.base.s[k], JSON.stringify(v[k])); })) { rest.push([v.payCard, ""]); put = true; } });
+    if (put) { sort(kinds); tidy(); settleRest(); } decided(decs, String);
+    DONE = LR("done"); if (keepTicks()) soon(); scan(true);
     if (lostAll.length) say(lostAll);
     if (redo) checkMe();
     paint(); return true;
@@ -934,7 +1070,7 @@ var LIVE = (function () {
   }
   /* ---------- words for a person ---------- */
   var KW = { settings: "the rules", template: "the job standard", options: "a list in Settings", lists: "the board lists", people: "a person", clients: "a client", jobs: "a job", suppliers: "a supplier", pastJobs: "a past job", quotes: "a quote", items: "an item", cards: "a card", supInv: "a supplier invoice", papers: "a signed paper", cinvoices: "a client invoice", files: "a file", notes: "a note" };
-  var FW = { n: "name", name: "name", short: "short name", full: "full name", title: "title", desc: "description", due: "date", owner: "owner", list: "list", members: "members", steps: "steps", comments: "comments", files: "files", price: "price", qn: "how many", qty: "how many", ov: "typed cost", pick: "picked quote", st: "where it is", cat: "category", sec: "section", needBy: "needed by", orderBy: "order by", yes: "client's yes", booked: "booking", costs: "cost lines", extras: "extra costs", opts: "options", unitPrice: "unit price", markup: "mark-up", stage: "stage", stages: "stage dates", checks: "checks", dates: "event dates", lead: "lead", team: "team", won: "date won", note: "note", t: "text", label: "name", kind: "kind", phone: "phone", email: "email", mobile: "mobile", role: "role", contacts: "contacts", tags: "tags", cats: "categories", terms: "terms", lead2: "lead time", lines: "lines", total: "total", net: "amount before GST", gst: "GST", no: "number", date: "date", rate: "rate", cur: "currency", pays: "payments", rec: "money received", valid: "valid until", v: "list", asked: "asked by", done: "done tick", amt: "amount", w: "what it is", d: "text" };
+  var FW = { n: "name", name: "name", short: "short name", full: "full name", title: "title", desc: "description", due: "date", owner: "owner", list: "list", members: "members", steps: "steps", comments: "comments", files: "files", price: "price", qn: "how many", qty: "how many", ov: "typed cost", pick: "picked quote", st: "where it is", cat: "category", sec: "section", needBy: "needed by", orderBy: "order by", yes: "client's yes", booked: "booking", costs: "cost lines", extras: "extra costs", opts: "options", unitPrice: "unit price", markup: "mark-up", stage: "stage", stages: "stage dates", checks: "checks", dates: "event dates", lead: "lead", team: "team", won: "date won", note: "note", t: "text", label: "name", kind: "kind", phone: "phone", email: "email", mobile: "mobile", role: "role", contacts: "contacts", tags: "tags", cats: "categories", terms: "terms", lead2: "lead time", lines: "lines", total: "total", net: "amount before GST", gst: "GST", no: "number", date: "date", rate: "rate", cur: "currency", pays: "payments", rec: "money received", valid: "valid until", v: "list", asked: "asked by", done: "done tick", na: "not needed", round: "round", y: "yes", again: "can repeat", g: "heading", words: "words that suggest it", amt: "amount", w: "what it is", d: "text" };
   function nameOf(kind, r) {
     if (!r) return KW[kind] || "a record"; if (kind === "settings" || kind === "template" || kind === "lists" || kind === "options") return KW[kind];
     if (kind === "cards") return String(r.title || "a card").split("|")[0].trim(); if (kind === "items") return sn(r) || "an item"; if (kind === "jobs") return r.short || r.name || "a job"; if (kind === "supInv" || kind === "papers" || kind === "cinvoices") return r.no ? (kind === "supInv" ? "invoice " : "") + r.no : KW[kind];
@@ -954,17 +1090,18 @@ var LIVE = (function () {
     var line1 = function (x) {
       if (x.delMine) return "<b>" + esc(nameOf(x.kind, find(x.kind, x.id))) + "</b> was deleted by you, but someone else had just changed it, so it is still here.";
       if (x.whole) return "<b>" + esc(cap(x.label || "")) + "</b> was deleted by someone else, so your change to it was not kept.";
+      if (x.again) return "<b>" + esc(cap(x.label || "")) + "</b>: changes were asked at the same moment, so the yes on " + esc(show(x.again)) + " is open again. If it still counts, press Yes again.";
       if (x.path[0] === "~ord") return "<b>" + esc(cap(x.label || "")) + "</b> was moved by you " + (mine1 ? "2 times. It stands where you put it last." : "and by someone else. It stands where they put it.");
       if (x.path[x.path.length - 1] === "~order") return "<b>" + esc(cap(x.label || "")) + "</b>, " + esc(fieldOf(x.path)) + ": " + (mine1 ? "you changed it 2 times. The newest is kept." : "you both changed it. Theirs is kept.");
       return "<b>" + esc(cap(x.label || "")) + "</b>, " + esc(fieldOf(x.path)) + "<span class=\"lvn-v\"><i>" + (mine1 ? "Before" : "Yours") + "</i>" + esc(show(x.mine)) + "</span><span class=\"lvn-v\"><i>Now</i>" + esc(show(x.theirs)) + "</span>";
     };
-    return tell("mix", lost.some(function (x) { return x.moved; }) ? "It was changed once more in the meantime. " + (part ? "The rest of yours is back, this is not." : "Nothing was put back yet.") : mine1 ? "You changed the same thing 2 times. The newest is kept." : "Someone else changed the same thing first. Theirs is kept.", '<ul class="lvn-l">' + rows.slice(0, 5).map(function (x) { return "<li>" + line1(x) + "</li>"; }).join("") + (rows.length > 5 ? "<li>and " + (rows.length - 5) + " more</li>" : "") + "</ul>", "Put mine back", function () { mineBack(lost); }, { raw: true, mine: true, of: rows.map(function (x) { return x.key + "|" + (x.path || []).join("/"); }).join() });
+    return tell("mix", lost.some(function (x) { return x.moved; }) ? "It was changed once more in the meantime. " + (part ? "The rest of yours is back, this is not." : "Nothing was put back yet.") : mine1 ? "You changed the same thing 2 times. The newest is kept." : "Someone else changed the same thing first. Theirs is kept.", '<ul class="lvn-l">' + rows.slice(0, 5).map(function (x) { return "<li>" + line1(x) + "</li>"; }).join("") + (rows.length > 5 ? "<li>and " + (rows.length - 5) + " more</li>" : "") + "</ul>", rows.every(function (x) { return x.again; }) ? "" : "Put mine back", function () { mineBack(lost.filter(function (x) { return !x.again; })); }, { raw: true, mine: true, of: rows.map(function (x) { return x.key + "|" + (x.path || []).join("/"); }).join() });
   }
   /* 1 part of a record by its path: "#x" is the entry with that number, "@3" an entry without one */
   function stepIn(o, s) { return o === undefined || o === null ? undefined : typeof s === "string" && s.charAt(0) === "#" ? (Array.isArray(o) ? o.filter(function (z) { return z.id === s.slice(1); })[0] : undefined) : typeof s === "string" && s.charAt(0) === "@" ? (Array.isArray(o) ? o[+s.slice(1)] : undefined) : o[s]; }
   /* Before mine goes back, each part is held against what the message showed. What someone changed again since is shown once more with its newer value; what has no place any more is said */
   function mineBack(lost) {
-    if (!started) return; scan(); var go = [], moved = [], gone = [], known1 = waiting.length;
+    if (!started) return; scan(); var go = [], moved = [], gone = [], noYes1 = [], known1 = waiting.length;
     if (known1) { var r = waiting.filter(clear); waiting = waiting.filter(function (x) { return !clear(x); }); if (r.length && take(r)) redraw(); }
     lost.forEach(function (x) {
       var cur = find(x.kind, x.id), again = function (y) { moved.push(Object.assign({}, x, { moved: true }, y)); };
@@ -973,6 +1110,8 @@ var LIVE = (function () {
       if (!cur) { gone.push(x); return; }
       if (x.path[0] === "~ord") { if (O.get(x.key) === x.theirs) go.push(x); else again({ theirs: O.get(x.key) }); return; }
       var o = cur, p = x.path.slice(), k = p.pop(); p.forEach(function (s) { o = stepIn(o, s); }); if (o === undefined || o === null) { gone.push(x); return; }
+      /* a yes goes back only while nobody asked for changes since: then it has to be given again */
+      if (x.kind === "cards" && k === "done" && x.mine === true && o.y && !o.done && roundOf(cur, cur.steps.indexOf(o)) > (x.round || 1)) { noYes1.push(o.t); return; }
       if (k === "~order") { var ids = (o || []).map(function (z) { return z.id; }); if (same(ids, x.theirs)) go.push(x); else again({ theirs: ids }); return; }
       if (k === "@-1") { go.push(x); return; }
       var v = stepIn(o, k); if (same(v, x.theirs)) go.push(x); else if (!same(v, x.mine)) again({ theirs: copy(v) });
@@ -986,12 +1125,14 @@ var LIVE = (function () {
         var o = find(x.kind, x.id), p = x.path.slice(), k = p.pop(), top = o; p.forEach(function (s) { o = stepIn(o, s); });
         if (k === "~order") { var b = sortLike(o, x.mine.map(function (id) { return { id: id }; })); o.splice.apply(o, [0, b.length].concat(b)); }
         else if (typeof k === "string" && (k.charAt(0) === "#" || k.charAt(0) === "@")) { var i = k.charAt(0) === "@" ? +k.slice(1) : o.map(function (z) { return z.id; }).indexOf(k.slice(1)); if (x.mine === undefined) { if (i >= 0) o.splice(i, 1); } else if (i >= 0) o[i] = graftVal(o[i], copy(x.mine)); else o.push(copy(x.mine)); }
-        else if (x.mine === undefined) delete o[k]; else o[k] = graftVal(o[k], copy(x.mine));
+        else if (x.tick && k === "done") { TICK1.forEach(function (f) { if (x.tick[f] !== undefined) o[f] = x.tick[f]; else delete o[f]; }); if (o.done && canCost()) delete o.na; }
+        else if (x.mine === undefined) delete o[k]; else if (x.kind === "cards" && k === "title" && o === top) { kindTitle(o, x.mine); rest.push([o.id, ""]); settleRest(); } else o[k] = graftVal(o[k], copy(x.mine));
         dress(x.kind, top);
       });
       sort(kinds); tidy(); redraw(); soon();
     }
     if (moved.length) say(moved, go.length > 0);
+    if (noYes1.length) tell("mix", "The yes was not put back.", "Someone asked for changes since. Look at the new version first, then press Yes on " + noYes1.map(show).join(", ") + ".", "", null, { mine: true });
     if (gone.length) tell("mix", "Not everything could be put back.", gone.map(function (x) { return cap(x.label || nameOf(x.kind)) + ", " + fieldOf(x.path) + ": it is no longer there. Yours was " + show(x.mine) + "."; }).join(" "), "", null, { mine: true });
     if (go.length && !moved.length && !gone.length) toast("Yours is back."); else if (go.length) toast("The rest of yours is back.");
   }
@@ -1239,7 +1380,7 @@ var LIVE = (function () {
   }
   function empty() { return { version: 7, people: {}, clients: {}, jobs: {}, suppliers: {}, pastJobs: [], quotes: [], items: [], cards: [], supInv: [], clientMoney: {}, files: {}, notes: {}, warnings: {}, options: {}, lists: [] }; }
   function build(r) {
-    var rows = (r.rows || []).map(numbered), has = function (k) { return rows.some(function (x) { return x.kind === k && !x.gone; }); };
+    var rows = knownKinds(r.rows).map(numbered), has = function (k) { return rows.some(function (x) { return x.kind === k && !x.gone; }); };
     S.clear(); W.clear(); O.clear(); GONE.clear(); SENT.clear(); FLY = null; refusals = {}; tries = 0; waiting = []; undoStack.length = 0; stuck = ""; cursor = r.seq || 0;
     if (!has("settings") || !has("template") || !has("lists")) return setUp(rows);
     D = empty();
@@ -1251,7 +1392,7 @@ var LIVE = (function () {
     W.forEach(function (w, key) { if (!S.has(key)) S.set(key, { ver: 0, ord: O.get(key), job: w.job, s: w.s }); });
     state.who = who.person;
     if (!D.jobs[state.job] || D.jobs[state.job].archived) state.job = liveJobs()[0] || "";
-    started = true; tellChecks(); el("gate").hidden = true; el("app").hidden = false; document.body.classList.remove("at-gate"); go(state.back || opensOn(state.who)); listen(); paint(); soon(); takeOver();
+    started = true; if (keepTicks()) scan(true); tellChecks(); el("gate").hidden = true; el("app").hidden = false; document.body.classList.remove("at-gate"); go(state.back || opensOn(state.who)); listen(); paint(); soon(); takeOver();
   }
   /* a database with no rules and lists in it yet */
   function setUp(rows) {

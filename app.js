@@ -379,7 +379,7 @@ function supPayForm(vid, pid, back) {
     var e = needNum(x, "amt", "Amount") || (fx ? needNum(x, "home", HC() + " that left the bank") : null); if (e) return e; if (!(num(x.amt) > 0) || (fx && !(num(x.home) > 0))) return "The amount must be above 0."; if (x.date > TODAY()) return "Paid on cannot be after today.";
     if (num(x.amt) > left + 0.005) return "Only " + curTxt(left, v.cur) + " is left to pay on this invoice. If the bank took a charge, leave it out; if the bill is higher, edit the invoice first.";
     var was = {}; invItems(v).forEach(function (l) { was[l.id] = costParts(l).from; });
-    save(); var rec = { id: isNew ? nid("y") : p0.id, amt: r2(num(x.amt)), home: fx ? r2(num(x.home)) : r2(num(x.amt)), date: x.date, who: p0.who, ref: x.ref, file: x.file ? x.file + " (uploaded " + dShort(TODAY()) + ")" : p0.file || "" };
+    save(); var rec = Object.assign({}, isNew ? null : p0, { id: isNew ? nid("y") : p0.id, amt: r2(num(x.amt)), home: fx ? r2(num(x.home)) : r2(num(x.amt)), date: x.date, who: p0.who, ref: x.ref, file: x.file ? x.file + " (uploaded " + dShort(TODAY()) + ")" : p0.file || "" });
     if (isNew) v.pays.push(rec); else v.pays[v.pays.indexOf(p0)] = rec;
     var say = curTxt(rec.amt, v.cur) + (fx ? " (" + HC() + " " + money(rec.home) + ")" : "") + " on " + v.no + (rec.ref ? ", ref " + rec.ref : "");
     clog(v, (isNew ? "Paid " : "Payment changed: ") + say); invItems(v).forEach(function (l) { hist(l, (isNew ? "Paid " : "Payment changed: ") + say); if (was[l.id] !== "invoices") offerInvoiceCost(l); syncStatus(l); openLines[l.id] = true; });
@@ -597,7 +597,8 @@ function saveTerms() {
   }
   if (p > 100) return err("The shares add up to " + p + "%, more than the whole price.");
   save(); var old = clone(j.terms || []);
-  j.terms = d.rows.map(function (r) { return { id: r.id || nid("tm"), name: r.name, pct: r.unit === "pct" ? num(r.share) : null, amt: r.unit === "pct" ? null : r2(num(r.share)), when: r.when, days: num(r.days), deposit: !!r.deposit }; });
+  /* a field that this page does not know stays on the entry; so it does on the dates of a job and on a payment */
+  j.terms = d.rows.map(function (r) { return Object.assign({}, old.filter(function (x) { return r.id && x.id === r.id; })[0], { id: r.id || nid("tm"), name: r.name, pct: r.unit === "pct" ? num(r.share) : null, amt: r.unit === "pct" ? null : r2(num(r.share)), when: r.when, days: num(r.days), deposit: !!r.deposit }); });
   j.terms.forEach(function (t) { var o = old.filter(function (x) { return x.id === t.id; })[0]; if (o && termWhat(o, d.k) !== termWhat(t, d.k)) CM(d.k).invoices.forEach(function (v) { if (v.planned && v.term === t.id) v.what = termWhat(t, d.k); }); });
   CM(d.k).invoices = CM(d.k).invoices.filter(function (v) { return !(v.planned && v.term && !termById(d.k, v.term)); }); syncPlans(d.k);
   jlog(j, "Payment terms set: " + j.terms.map(function (t) { return t.name + ", " + (typeof t.pct === "number" ? t.pct + "%" : "a set amount") + ", " + termWords(t); }).join("; ")); var back = d.back; tmDraft = null; doneTo(back); toast("Payment terms saved: " + j.terms.length + " invoice" + (j.terms.length === 1 ? "" : "s") + ".");
@@ -913,16 +914,20 @@ function cardById(id) { return D.cards.filter(function (x) { return x.id === id;
 function live(c) { return c.list !== ARCH && (!c.job || (J(c.job) && !J(c.job).archived && shownJob(c.job))); }
 function isDone(c) { return c.list === DONE; }
 function nextDue(c) {
-  var open = c.steps.filter(function (s) { return !s.done && s.due; }).map(function (s) { return s.due; }).sort();
+  var open = c.steps.filter(function (s) { return !stepOff(s) && s.due; }).map(function (s) { return s.due; }).sort();
   if (!c.due) return open[0] || "";
   return open.length && open[0] < c.due ? open[0] : c.due;
 }
 function isLate(c) { var d = nextDue(c); return live(c) && !isDone(c) && !!d && d < TODAY(); }
 function jobCards(job) { return D.cards.filter(function (c) { return c.job === job && live(c); }); }
-/* a Payment card always follows its invoice: made if missing, title and date kept in step, Pay while money is owed */
+/* a Payment card always follows its invoice: made if missing, title and date kept in step, Pay while money is owed (syncPayCard) */
+/* its title: the kind may be changed on the card like on any other; the words after it follow the invoice */
+function payTitle(v, pc) {
+  var was = pc ? kindOf(pc) || (/^Payment:/.test(pc.title) ? "Payment" : "") : autoKind("pay");
+  return (was ? was + ": " : "") + (/^pay\b/i.test(was) ? "" : was ? "pay " : "Pay ") + supNm(v) + " invoice " + v.no + " | " + (v.due ? dShort(v.due) : "no pay-by date");
+}
 function syncPayCard(v) {
-  var sn = supNm(v), title = "Payment: pay " + sn + " invoice " + v.no + " | " + (v.due ? dShort(v.due) : "no pay-by date");
-  var pc = v.payCard && cardById(v.payCard);
+  var pc = v.payCard && cardById(v.payCard), sn = supNm(v), title = payTitle(v, pc);
   if (!pc) { if (!invOpen(v)) return; pc = makeCard({ job: v.job, list: LR("pay"), title: title, due: v.due || "", asked: sn + ", invoice " + v.no + ", " + dShort(v.date), owner: state.who }); v.payCard = pc.id; }
   pc.title = title; pc.due = v.due || ""; pc.job = v.job;
   if (pc.list !== ARCH) { if (invOpen(v)) { if (pc.list === DONE) cardTo(pc, LR("pay"), "money is owed again"); } else cardTo(pc, DONE, "its invoice is paid"); }
@@ -933,7 +938,7 @@ function overdue(job) {
   jobCards(job).forEach(function (c) {
     if (isDone(c)) return;
     if (isLate(c)) { out.push(nextDue(c)); return; }
-    c.steps.forEach(function (s) { if (!s.done && s.due && s.due < t) out.push(s.due); });
+    c.steps.forEach(function (s) { if (!stepOff(s) && s.due && s.due < t) out.push(s.due); });
   });
   return out.sort();
 }
@@ -1135,7 +1140,7 @@ function taskShort(c) { var t = c.title.split("|")[0].replace(/^[^:]+:\s*/, "").
 function taskTag(l, attrs) {
   var c = l.card && cardById(l.card);
   if (!c || c.list === ARCH) return "";
-  var n = c.steps.length, dn = c.steps.filter(function (s) { return s.done; }).length;
+  var n = needed(c).length, dn = needed(c).filter(stepOff).length;
   return '<button class="tchip v9b-task" type="button" data-card="' + c.id + '"' + (attrs || "") + ' title="Open the task: ' + esc(c.title) + '"><b>' + esc(cap(taskShort(c))) + '</b><span class="v9b-fs"><span class="badge badge-muted">' + esc(c.list) + "</span><span>" + esc(P(c.owner)) + "</span>" + (c.due ? '<span><i class=i-cal></i>' + dShort(c.due) + "</span>" : "") + (n ? '<span><i class=i-steps></i>' + dn + " of " + n + "</span>" : "") + "</span></button>";
 }
 function taskLink(l) {
@@ -1228,28 +1233,209 @@ function moveCard(id, to, beforeId, afterId) {
 /* work given by someone else waits under New for you until the person presses Got it */
 function giveCard(c, p) { if (!c.given) c.given = {}; if (p && p !== state.who) c.given[p] = { by: state.who, at: TODAY() }; Object.keys(c.given).forEach(function (x) { if (x !== c.owner && c.members.indexOf(x) < 0) delete c.given[x]; }); }
 function giveStep(s) { s.given = s.who && s.who !== state.who && !s.done ? { by: state.who, at: TODAY() } : null; }
-function stampStep(s) { if (s.done) { s.doneAt = TODAY(); s.doneBy = state.who; s.given = null; } else { delete s.doneAt; delete s.doneBy; } }
+function stampStep(s) { if (canCost() && s.done) delete s.na; if (s.done) { s.doneAt = TODAY(); s.doneBy = state.who; s.given = null; } else { delete s.doneAt; delete s.doneBy; } }
 function cardHead(c) { return c.title.split("|")[0].trim(); }
+/* ---------- the steps that come with a kind of work ----------
+   A kind (Settings, Lists, Kinds of work) can hold steps. It is data: nothing here knows a kind by its name.
+   Of a kind: g the heading it sits under, w what it is, words that suggest it, due the usual deadline (a rule as in the job standard), steps, auto the cards the app makes with it: item (from the quotes table) or pay (from a supplier invoice).
+   Of a step of a kind: does: quote (it gets the suppliers' quotes) or price (it sets the client price); id, t the words, p its part of the work (1 know what is needed, 2 plan, 3 make or find, 4 we check, 5 the client's yes, 6 send or order, 7 check it), r whose it is (lead: the job's lead;
+   money: someone who sees client prices; else the owner of the card), y a yes (us or client), again it can repeat, act what it ticks on a linked item (yes or book).
+   act "no" on a card: a person chose that it ticks no item. A step on a card keeps k, the id it has in its kind. Its own id is made from the card and k, so 2 people who bring the same steps at the same moment bring them once. A step with
+   another id was written by hand and taken over by the kind: it is never removed.
+   ka: the act its kind gave it. na: not needed. round: how often the work up to a yes is being done, on that yes and on the step the work starts from. rb: who asked for which round, such as "2:mai". */
+function kindRec(n) { return ((D.options || {}).kinds || []).filter(function (o) { return o.n === n; })[0] || null; }
+/* the kind of a card the app makes itself, for an item or for a supplier invoice: the kind says so in auto. Without one it is the topic as before */
+function autoKind(w) { var o = ((D.options || {}).kinds || []).filter(function (x) { return x.auto === w && !x.off; })[0]; return o ? o.n : w === "item" ? D.template.itemKind : "Payment"; }
+function stepOff(s) { return !!(s.done || s.na); }
+function needed(c) { return c.steps.filter(function (s) { return !s.na || s.done; }); }
+/* the kind brought this step, and nobody wrote it by hand. ~2 behind the number: a step that was kept from before has the plain one */
+function stepBorn(c, s) { return !!s.k && String(s.id).replace(/~\d+$/, "") === c.id + "-" + s.k; }
+function bornId(c, k) { var id = c.id + "-" + k, x = id, n = 1, has = function (s) { return s.id === x; }; while (c.steps.some(has)) x = id + "~" + (++n); return x; }
+/* someone worked on it: it is not taken away when the kind changes */
+function stepKept(c, s) { return !stepBorn(c, s) || !!(s.done || s.ed || s.due || s.item || s.round); }
+/* the steps of a kind, each with its id. One that came without an id gets it from its kind and its place, the same on every page */
+function kindIds(o) { var pre = o.n.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""), had = {}; return (o.steps || []).map(function (s, i) { var id = s.id || pre + "-" + (i + 1); while (had[id]) id += "x"; had[id] = 1; return Object.assign({}, s, { id: id }); }); }
+function kindSteps(n) { var o = kindRec(n); return o ? kindIds(o).filter(function (s) { return s.t; }) : []; }
+/* nothing of this shows until a kind has steps */
+function kindsOn() { return ((D.options || {}).kinds || []).some(function (o) { return !o.off && (o.steps || []).length; }); }
+/* the kind of a card stands in its title: "Kind: words | date" */
+function kindOf(c) { var b = ""; ((D.options || {}).kinds || []).forEach(function (o) { if (c.title.indexOf(o.n + ":") === 0 && o.n.length > b.length) b = o.n; }); return b; }
+/* words that suggest a kind: a list, or 1 text. In a text, commas part whole phrases; without a comma every word counts by itself */
+function kindHints(o) { var w = o.words || ""; return (Array.isArray(w) ? w : w.split(/[,;\n]/.test(w) ? /[,;\n]/ : /\s+/)).map(function (x) { return String(x).trim(); }).filter(Boolean); }
+/* the kinds that typed words point to: the 1 that fits most of them, or 2 that fit them equally. It is only offered, never set. A word of its own name counts double. Words that stand in every second task say nothing by themselves */
+var WEAK = "new day over after up of or to a the and last final before plan own someone something from for in on client job".split(" ");
+function kindGuess(t) {
+  var bare = function (w) { return w.length > 3 ? w.replace(/(s|x|ch|sh)es$/, "$1").replace(/([^s])s$/, "$1") : w; }, cut = function (x) { return String(x || "").toLowerCase().split(/[^a-z0-9&'-]+/).filter(Boolean).map(bare); };
+  var typed = cut(t), line = " " + typed.join(" ") + " ", best = [], top = 0;
+  ((D.options || {}).kinds || []).forEach(function (o) {
+    if (o.off || !(o.steps || []).length) return; var n = 0, had = {};
+    var hit = function (w, k) { w = cut(w).join(" "); if (!w || had[w] || WEAK.indexOf(w) >= 0 || line.indexOf(" " + w + " ") < 0) return; had[w] = 1; n += k; };
+    hit(o.n, 3); cut(o.n).forEach(function (w) { hit(w, 2); }); kindHints(o).forEach(function (w) { hit(w, 1); }); if (n > top) { top = n; best = []; } if (n && n === top) best.push(o.n);
+  });
+  return best.slice(0, 2);
+}
+/* the pick list: every kind under its heading, and a search box that also knows the words of a kind */
+function kindList(on) {
+  var l = D.options.kinds.filter(function (o) { return !o.off || o.n === on; }), gs = []; l.forEach(function (o) { if (gs.indexOf(o.g || "") < 0) gs.push(o.g || ""); });
+  return '<input class="inp" type="search" data-kq="1" placeholder="Search: badge, venue, invoice" aria-label="Search kinds of work" autocomplete="off"><div class="w4-plist st-pl">' + gs.map(function (g) {
+    return '<div role="group" aria-label="' + esc(g || "Other") + '"><span class="k-lab">' + esc(g || "Other") + "</span>" + l.filter(function (o) { return (o.g || "") === g; }).map(function (o) { return '<button class="w1-mi' + (o.n === on ? " on" : "") + '" type="button" data-kpick="' + esc(o.n) + '"' + (o.w ? ' title="' + esc(o.w) + '"' : "") + ' data-kws="' + esc((" " + o.n + " " + kindHints(o).join(" ")).toLowerCase()) + '">' + esc(o.n) + "</button>"; }).join("") + "</div>";
+  }).join("") + '<span class="small" data-knone="1" hidden>No kind has these words.</span></div>' + (on ? '<button class="btn btn-sm btn-ghost" type="button" data-kpick="">Take the kind off</button>' : "");
+}
+function kindSearch(inp) {
+  var q = inp.value.toLowerCase().split(/\s+/).filter(Boolean), box = inp.parentNode, n = 0;
+  box.querySelectorAll("[data-kws]").forEach(function (b) { b.hidden = !q.every(function (w) { return b.dataset.kws.indexOf(" " + w) >= 0; }); if (!b.hidden) n++; });
+  box.querySelectorAll("[role=group]").forEach(function (g) { g.hidden = !g.querySelector("[data-kws]:not([hidden])"); }); box.querySelector("[data-knone]").hidden = n > 0;
+}
+/* the cursor goes into the search box at once; on a phone the keyboard would cover the list, so there a tap opens it */
+function kindFocus(root) { var q = root && root.querySelector("[data-kq]"); if (q && !matchMedia("(pointer: coarse)").matches) q.focus(); }
+function stepsWord(n) { return n + (n === 1 ? " step" : " steps"); }
+/* the usual deadline of a kind on this job. A day that has gone by is not filled in */
+function kindDue(n, job) { var o = kindRec(n), d = o && o.due && J(job) ? ruleDue(J(job), o.due) : ""; return d >= TODAY() ? d : ""; }
+/* whose a step is. money: the job's lead when they see client prices, else the owner of the card when that is an Admin, else an Admin */
+function stepWho(c, r) {
+  var ld = (J(c.job) && J(c.job).lead) || "", adm = function (p) { return !!D.people[p] && D.people[p].role === "admin" && !D.people[p].left; }; if (r === "lead") return ld || c.owner; if (r !== "money") return c.owner;
+  return ld && !D.people[ld].left && (adm(ld) || (D.people[ld].role === "staff" && D.people[ld].money)) ? ld : adm(c.owner) ? c.owner : activePeople().filter(adm)[0] || c.owner;
+}
+/* another owner or another job: the open steps go with it when they were with the person the kind gives them to. A step that is not needed holds nobody on the card */
+function stepsFollow(c, f) {
+  var was = c.owner, l = c.steps.filter(function (s) { return s.k && !s.done && s.who === stepWho(c, s.r); }); f(); l.forEach(function (s) { s.who = stepWho(c, s.r); });
+  if (c.owner !== was) c.steps.forEach(function (s) { if (s.na && s.who === was) s.who = s.k ? stepWho(c, s.r) : c.owner; });
+}
+/* a small job needs 1 or 2 of the steps: the others that came with the kind are not needed. One that ticks an item stays, and so does one typed by hand */
+function onlySteps(c, ids) { var n = 0; c.steps.forEach(function (s) { if (!s.k || stepOff(s) || (s.item && (s.act === "yes" || s.act === "book")) || ids.indexOf(s.id) >= 0) return; s.na = true; n++; }); if (n) clog(c, stepsWord(n) + " not needed. Left: " + c.steps.filter(function (s) { return !stepOff(s); }).map(function (s) { return s.t; }).join(", ")); return n; }
+/* the words the app gives a step that ticks an item, when nobody typed others */
+function linkWords(s, l) { var t = STEP_TEXT[s.act]; return !!t && !!l && !s.ed && (s.t === t || s.t === t + ", " + l.n || s.t === t + ", " + sn(l)); }
+/* a link made by hand goes with the item. What the kind says it ticks stays, for the next item */
+function stepUnlink(s) { delete s.item; if (s.ka) s.act = s.ka; else delete s.act; }
+/* "Ticking it changes no item", chosen by hand: the app does not link the step again by itself */
+function stepNoItem(s) { stepUnlink(s); if (s.ka) s.act = "no"; }
+/* the usual date of a step that ticks an item */
+function linkDue(l, act) { var sd = D.template.stepDays; return addDays(TODAY(), act === "yes" ? sd.yes : isYes(l) ? sd.book : sd.bookBeforeYes); }
+/* an open step of a kind that can tick an item takes the item, so the card does not get a second step for the same thing. It gets the date that step would have had */
+function kindTakes(c, l, act) { var s = c.steps.filter(function (x) { return x.k && x.act === act && !x.item && !stepOff(x); })[0]; if (s) { s.item = l.id; if (!s.due) s.due = linkDue(l, act); } return s; }
+/* Brings the steps of a kind that the card does not have yet, in the order of the kind, and says how many. What is there stays. A step of the card with the same
+   words, or 1 that does the same thing for an item, becomes the kind's step and is not brought again */
+var MARKS = ["k", "r", "p", "y", "again", "ka"];
+function plainWords(t) { return String(t || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(); }
+function stepMark(s, d) { s.k = d.id; ["r", "p", "y", "again"].forEach(function (f) { if (d[f]) s[f] = d[f]; else delete s[f]; }); if (d.act) { s.ka = d.act; if (!s.act) s.act = d.act; } else delete s.ka; return s; }
+function kindIn(c, n) {
+  var defs = kindSteps(n), add = 0, at = -1, own = [], had = {}; if (!defs.length) return 0;
+  c.steps.forEach(function (s) { if (s.k && defs.some(function (d) { return d.id === s.k; }) && !had[s.k]) { had[s.k] = s; if (at < 0) at = own.length; } else own.push(s); });
+  var take = function (f) { for (var i = 0; i < own.length; i++) if (!own[i].k && f(own[i])) { if (i < at) at--; return own.splice(i, 1)[0]; } return null; };
+  /* the steps for an item before its yes: the kind says itself which of its steps gets the quotes and which sets the price (does). The app's own words follow the kind, typed ones stay */
+  var first = defs.map(function (d) { return !!d.act; }).indexOf(true), own1 = function (s, a) { return a === "quote" || a === "price" ? ITEM_TEXT[a].indexOf(s.t) >= 0 : linkWords(s, itemById(s.item)); };
+  var list = defs.map(function (d) {
+    if (had[d.id]) return had[d.id];
+    var s = take(function (x) { return plainWords(x.orig || x.t) === plainWords(d.t); }), act = d.act || d.does || "";
+    if (!s && act && (s = take(function (x) { return x.item && x.act === act; })) && !s.done && !s.ed && own1(s, act)) s.t = d.t;
+    if (s) return stepMark(s, d);
+    add++; return stepMark({ id: bornId(c, d.id), t: d.t, done: false, who: stepWho(c, d.r), due: "", given: null }, d);
+  });
+  /* a kind without a step for the price: that step stays, before the yes */
+  if (first >= 0) for (var s1; (s1 = take(function (x) { return x.item && x.act === "price" && !x.done; }));) list.splice(list.map(function (s) { return s.k; }).indexOf(defs[first].id), 0, s1);
+  c.steps = at < 0 ? own.concat(list) : own.slice(0, at).concat(list, own.slice(at));
+  var its = D.items.filter(function (l) { return l.card === c.id && l.st !== "dropped"; });
+  ["yes", "book"].forEach(function (a) { var l = its.filter(function (x) { return !(a === "yes" ? isYes(x) : x.booked || x.own) && !c.steps.some(function (s) { return s.item === x.id && s.act === a; }); }); if (l.length === 1) kindTakes(c, l[0], a); });
+  return add;
+}
+/* the step is no longer one of a kind */
+function stepPlain(s) { if (!s.item) delete s.act; MARKS.forEach(function (f) { delete s[f]; }); return s; }
+/* the steps of other kinds make room for kind n: what nobody worked on goes, the rest becomes a plain step above the new ones, so Changes asked never reaches it. Says how many went */
+function kindShed(c, n, open) {
+  var ids = kindSteps(n).map(function (d) { return d.id; }), k = c.steps.length, old = [], rest = [];
+  c.steps.forEach(function (s) {
+    if (!s.k || ids.indexOf(s.k) >= 0) { rest.push(s); return; } if (!stepKept(c, s) && !(open && open(s))) return;
+    var l = s.item && itemById(s.item), d = null; D.options.kinds.forEach(function (o) { kindIds(o).forEach(function (x) { if (x.id === s.k) d = x; }); });
+    if (l && d && !s.ed && !s.done && s.t === d.t && STEP_TEXT[s.act]) s.t = STEP_TEXT[s.act] + ", " + sn(l);
+    old.push(stepPlain(s));
+  });
+  var at = rest.map(function (s) { return !!s.k; }).indexOf(true); c.steps = at < 0 ? rest.concat(old).sort(function (a, b) { return c.steps.indexOf(a) - c.steps.indexOf(b); }) : rest.slice(0, at).concat(old, rest.slice(at)); return k - c.steps.length;
+}
+/* steps of a kind that is not the one in the title, or 1 step 2 times */
+function kindMixed(c) { var n = kindOf(c); if (!c.steps.some(function (s) { return s.k; })) return false; var has = function (o, s) { return kindIds(o).some(function (d) { return d.id === s.k; }); }, me = kindRec(n), ks = c.steps.map(function (s) { return s.k; }).filter(Boolean); return ks.some(function (k, i) { return ks.indexOf(k) < i; }) || !!n && c.steps.some(function (s) { return s.k && !has(me, s) && D.options.kinds.some(function (o) { return o !== me && has(o, s); }); }); }
+/* 2 people changed the card at the same moment and 1 of them its kind: the kind in the title counts, with its own steps only. One that was worked on under the old kind takes the place of the new one with the same words */
+function kindSettle(c) {
+  var n = kindOf(c); if (n) kindShed(c, n);
+  (n ? kindSteps(n).map(function (d) { return d.id; }) : Array.from(new Set(c.steps.map(function (s) { return s.k; }).filter(Boolean)))).forEach(function (k) {
+    var l = c.steps.filter(function (x) { return x.k === k; }), keep = l.filter(function (x) { return stepKept(c, x); })[0] || l[0]; l.forEach(function (x) { if (x === keep) return; if (stepKept(c, x)) stepPlain(x); else c.steps.splice(c.steps.indexOf(x), 1); });
+  }); if (!n) return;
+  kindSteps(n).forEach(function (d) { var s = c.steps.filter(function (x) { return !x.k && plainWords(x.orig || x.t) === plainWords(d.t); })[0], e = c.steps.filter(function (x) { return x.k === d.id; })[0]; if (!s || !e || stepKept(c, e)) return; c.steps.splice(c.steps.indexOf(s), 1); c.steps[c.steps.indexOf(e)] = stepMark(s, d); });
+}
+/* another kind on a card: the title says it, the missing steps come in, and the steps of the old kind that nobody ticked, changed or dated go */
+function setKind(c, n) {
+  var old = kindOf(c); c.title = (n ? n + ": " : "") + (old ? c.title.slice(old.length + 1).trim() : c.title);
+  var o = kindRec(n), txt = state.cv && state.cv.id === c.id ? state.cv.txt : {};
+  /* a step with words typed in it that are not saved yet stays. A kind that is switched off brings nothing */
+  var out = n && old !== n ? kindShed(c, n, function (s) { var t = txt["s:" + s.id]; return t !== undefined && t.trim() !== s.t; }) : 0, add = o && o.off && old !== n ? 0 : kindIn(c, n); clog(c, (n ? "Kind of work set to " + n : "Kind of work taken off") + (old && old !== n ? " (was " + old + ")" : "") + (add ? ": " + stepsWord(add) + " came in" : "") + (out ? ", " + out + " untouched went" : ""));
+  return { add: add, out: out };
+}
+/* a typed title: another kind in it does the same as the pick list */
+function kindTitle(c, v) { var n = kindOf({ title: v }); if (n && n !== kindOf(c)) setKind(c, n); c.title = v; }
+/* ---------- where a card with such steps stands ---------- */
+function guided(c) { return c.steps.some(function (s) { return s.k; }); }
+/* where the work for a yes starts: the nearest step before it that can repeat and is itself no check and no yes. Our own check never takes back a yes of the client.
+   all: also a step that is not needed, because the round is kept there. With no such step it is the yes itself */
+function loopFrom(c, i, all) {
+  for (var j = i - 1; j >= 0; j--) { var s = c.steps[j]; if (s.na && !all) continue; if (s.y === "client" && c.steps[i].y !== "client") return i; if (s.again && !s.y && s.p !== 4 && s.p !== 5) return j; }
+  return i;
+}
+/* the step the work goes back to when a yes is not given */
+function loopTo(c, i) { var j = loopFrom(c, i); if (j === i) j = loopFrom(c, i, true); while (j < i && c.steps[j].na) j++; return j; }
+function maxRound(c, a, b) { return c.steps.slice(a, b + 1).reduce(function (m, s) { return s.k && s.round > m ? s.round : m; }, 1); }
+function roundOf(c, i) { return maxRound(c, loopFrom(c, i, true), i); }
+/* the steps that repeat, side by side, around step i */
+function runOf(c, i) { var ok = function (s) { return !!s && !!s.k && !!s.again; }, a = i, b = i; if (!ok(c.steps[i])) return null; while (ok(c.steps[a - 1])) a--; while (ok(c.steps[b + 1])) b++; return [a, b]; }
+function noYes(c) { return !c.steps.some(function (s) { return s.k && s.y; }); }
+function stepNow(c) { for (var i = 0; i < c.steps.length; i++) if (!stepOff(c.steps[i])) return i; return -1; }
+/* the round counts from the step the work goes back to up to the yes that is still open; without a yes, for the steps that repeat */
+function roundNow(c, i) {
+  for (var y = i; y < c.steps.length; y++) if (c.steps[y].y && !stepOff(c.steps[y])) return loopTo(c, y) <= i ? roundOf(c, y) : 1;
+  var r = noYes(c) && runOf(c, i); return r ? maxRound(c, r[0], r[1]) : 1;
+}
+/* a yes that is still open although a later step is ticked */
+function yesLeft(c) { var on = c.steps.map(function (s) { return s.k && s.done; }).lastIndexOf(true); return c.steps.filter(function (s, i) { return s.y && i < on && !stepOff(s); }); }
+function yesLeftSay(c) { var l = yesLeft(c), us = l.some(function (s) { return s.y === "us"; }), cl = l.some(function (s) { return s.y === "client"; }); return us && cl ? "Our yes and the client's yes are still open." : us ? "Our yes is still open." : cl ? "The client's yes is still open." : ""; }
+/* the line above the steps: which step it is at, and 1 mark for each step that is needed */
+function stepTrack(c, at) {
+  var l = needed(c), n = at < 0 ? 0 : l.indexOf(c.steps[at]) + 1, rn = at < 0 ? 1 : roundNow(c, at), say = at < 0 ? "Every step is dealt with" : "Step " + n + " of " + l.length + (rn > 1 ? ". Round " + rn : ""), left = yesLeftSay(c);
+  return '<div class="st-now"><b>' + say + '</b><span class="st-tr" aria-hidden="true">' + l.map(function (s, i) { return '<span' + (i === n - 1 ? ' class="on"' : s.done ? ' class="full"' : "") + "></span>"; }).join("") + "</span>" + (left ? '<span class="st-left small">' + left + "</span>" : "") + "</div>";
+}
+function nextStep(c) { var i = guided(c) && !isDone(c) ? stepNow(c) : -1; return i < 0 ? "" : c.steps[i].t; }
+/* a tick that is taken off because the work starts again. One that stands for a yes or a booking on an item stays: that is taken back on the item */
+function stepReopen(c, s) { if (!s.done || (s.item && (s.act === "yes" || s.act === "book"))) return; clog(c, "Step unticked: " + s.t + (s.doneBy ? " (ticked by " + P(s.doneBy) + (s.doneAt ? ", " + dShort(s.doneAt) : "") + ")" : "")); s.done = false; stampStep(s); if (s.orig) s.t = s.orig; }
+/* round n from step j to step i, asked by me. a: the step the round is kept on besides i */
+function newRound(c, a, j, i, n) { c.steps[a].round = c.steps[i].round = n; for (; j <= i; j++) stepReopen(c, c.steps[j]); }
+function askedBy(s, n) { var x = n + ":" + state.who; s.rb = s.rb || []; if (s.rb.indexOf(x) < 0) s.rb.push(x); }
+/* Changes asked: 1 line in the comments, the work goes back, 1 more round. from: the round that was on the screen when the person started, so 2 people who ask at the same moment make 1 round */
+function askAgain(c, id, v, from) {
+  var i = c.steps.map(function (s) { return s.id; }).indexOf(id), s = c.steps[i], n = roundOf(c, i), next = !from || from === n; if (next) n++;
+  c.comments.push({ id: nid("cm"), t: "Changes asked, round " + n + ": " + v, who: state.who, at: nowStamp(), ed: null }); askedBy(s, n);
+  if (next) { clog(c, "Changes asked on \"" + s.t + "\", round " + n); newRound(c, loopFrom(c, i, true), loopTo(c, i), i, n); }
+}
+/* a kind without a yes: the steps that repeat are done once more */
+function againAt(c) { if (!noYes(c)) return -1; var i = c.steps.map(function (s) { return !!(s.k && s.again && s.done); }).lastIndexOf(true), r = i < 0 ? null : runOf(c, i); return r && c.steps.slice(r[0], r[1] + 1).every(stepOff) ? i : -1; }
+function doAgain(c, id) { var i = c.steps.map(function (s) { return s.id; }).indexOf(id), r = runOf(c, i), n = maxRound(c, r[0], r[1]) + 1; clog(c, "Round " + n + " started"); askedBy(c.steps[i], n); newRound(c, r[0], r[0], i, n); return n; }
 function payOfCard(id) { return D.supInv.filter(function (v) { return v.payCard === id; })[0] || null; }
 /* an item is linked to a card from either side: the card, or the item on the quotes table */
 function linkItem(l, cid) {
   var old = l.card && cardById(l.card); if ((l.card || "") === (cid || "")) return;
-  if (old) { old.steps.forEach(function (s) { if (s.item === l.id) { delete s.item; delete s.act; } }); clog(old, "Item unlinked: " + sn(l)); }
+  if (old) { old.steps.forEach(function (s) { if (s.item === l.id) stepUnlink(s); }); clog(old, "Item unlinked: " + sn(l)); }
   l.card = cid || "";
-  if (l.card) {
-    var nc = cardById(l.card), has = function (a) { return nc.steps.some(function (s) { return s.item === l.id && s.act === a; }); }, add = function (t, n, a) { var s = { t: t + ", " + sn(l), done: false, who: nc.owner, due: addDays(TODAY(), n), item: l.id, act: a }; giveStep(s); nc.steps.push(s); };
-    if (!isYes(l) && l.st !== "dropped" && !has("yes")) add("Client says yes in writing", D.template.stepDays.yes, "yes");
-    if (!l.booked && !l.own && l.st !== "dropped" && !has("book")) add("Book in writing", D.template.stepDays.bookBeforeYes, "book");
-    clog(nc, "Item linked: " + sn(l));
-  }
+  if (l.card) { itemStepsOn(cardById(l.card), l); clog(cardById(l.card), "Item linked: " + sn(l)); }
   hist(l, l.card ? "Linked to the task \"" + cardHead(cardById(l.card)) + "\"" : "Unlinked from its task");
+}
+/* the yes and the booking that an item on this card still waits for: each has a step */
+function itemStepsOn(nc, l) {
+  var has = function (a) { return nc.steps.some(function (s) { return s.item === l.id && s.act === a; }); }, add = function (t, n, a) { var s = { t: t + ", " + sn(l), done: false, who: nc.owner, due: addDays(TODAY(), n), item: l.id, act: a }; giveStep(s); nc.steps.push(s); };
+  if (!isYes(l) && l.st !== "dropped" && !has("yes") && !kindTakes(nc, l, "yes")) add("Client says yes in writing", D.template.stepDays.yes, "yes");
+  if (!l.booked && !l.own && l.st !== "dropped" && !has("book") && !kindTakes(nc, l, "book")) add("Book in writing", D.template.stepDays.bookBeforeYes, "book");
 }
 /* changing the job takes off the items of the old job; no job at all is fine */
 function cardJob(c, k) {
   if (c.job === k) return 0;
   var off = D.items.filter(function (l) { return l.card === c.id && l.job !== k; }); off.forEach(function (l) { linkItem(l, ""); });
   clog(c, k ? "Job set to " + J(k).short + (J(c.job) ? " (was " + J(c.job).short + ")" : "") : "Taken off the job " + (J(c.job) ? J(c.job).short : ""));
-  c.job = k; return off.length;
+  stepsFollow(c, function () { c.job = k; }); return off.length;
 }
 /* the jobs a person may pick on a card: a freelancer sees only the jobs of their own cards */
 function pickJobs() { var ks = liveJobs(); return canCost() ? ks : ks.filter(function (k) { return D.cards.some(function (c) { return c.job === k && live(c) && mineCard(c, state.who); }); }); }
@@ -1264,11 +1450,25 @@ function addBoxHtml(where, fixedJob) {
   if (fixedJob === undefined) picks += sel("job", "Job", [["", "No job"]].concat(pickJobs().map(function (k) { return [k, J(k).short]; })), b.job);
   if (where === "warn" || b.owner !== state.who) picks += sel("owner", "Owner", peopleList(b.owner), b.owner);
   if (where === "warn") picks += '<label class="w4-pick"><span class="small">Final deadline</span><input class="dt" type="date" data-ac="due" value="' + esc(b.due || "") + '"></label>';
-  return '<div class="w4-add" data-addbox="' + where + '"><textarea class="inp" id="acTitle" rows="2" placeholder="Type the task" aria-label="Title of the new card">' + esc(b.title) + '</textarea>' + (picks ? '<div class="w4-addp">' + picks + "</div>" : "") + '<div class="err" id="acErr"></div><div class="w4-addr"><button class="btn btn-sm btn-primary" type="button" data-acadd="1">Add card</button><button class="x" type="button" data-acx="1" aria-label="Close, add nothing" title="Close"><i class=i-x></i></button></div></div>';
+  return '<div class="w4-add' + (kindsOn() ? " st-box" : "") + '" data-addbox="' + where + '"><textarea class="inp" id="acTitle" rows="2" placeholder="Type the task" aria-label="Title of the new card">' + esc(b.title) + '</textarea>' + (picks ? '<div class="w4-addp">' + picks + "</div>" : "") + (kindsOn() ? '<div class="w4-addp" id="acKind">' + boxKindHtml() + "</div>" : "") + '<div class="err" id="acErr"></div><div class="w4-addr"><button class="btn btn-sm btn-primary" type="button" data-acadd="1">Add card</button><button class="x" type="button" data-acx="1" aria-label="Close, add nothing" title="Close"><i class=i-x></i></button></div></div>';
+}
+/* the kind of work in the add box: the pick, what it is, its steps, and its deadline when the job gives one */
+function boxJob(b) { return b.where === "job" ? state.job : b.where === "board" && state.filter !== "all" ? state.filter : b.job; }
+function boxKindHtml() {
+  var b = state.addBox, o = b.kind && kindRec(b.kind), st = o ? kindSteps(b.kind) : [], keep = b.keep || [];
+  return '<span id="acGuess">' + boxGuess() + '</span><span class="w4-pick"><span class="small">Kind of work</span><button class="sel st-pick" type="button" data-ackopen="1" aria-expanded="' + !!b.kOpen + '" aria-label="Kind of work: ' + esc(b.kind || "not picked") + '">' + esc(b.kind || "Not picked") + "</button></span>" + (b.kOpen ? '<div class="st-kp">' + kindList(b.kind || "") + "</div>" : "") +
+    (b.where !== "warn" && o && (b.due || b.dueOwn || kindDue(b.kind, boxJob(b))) ? '<label class="w4-pick"><span class="small">Final deadline</span><input class="dt" type="date" data-ac="due" value="' + esc(b.due || "") + '" aria-label="Final deadline"></label>' : "") +
+    (o ? '<div class="st-list small">' + (o.w ? "<span>" + esc(o.w) + "</span>" : "") + (st.length > 1 ? "<span>" + (keep.length ? "Only " + stepsWord(keep.length) + " needed. Press more, or press again to take it off." : "Need only 1 or 2? Press them.") + "</span>" : "") + (st.length ? "<ol>" + st.map(function (s) { var on = keep.indexOf(s.id) >= 0; return '<li><button type="button" data-ackeep="' + esc(s.id) + '" aria-pressed="' + on + '"' + (keep.length && !on ? ' class="off"' : "") + ">" + esc(s.t) + "</button></li>"; }).join("") + "</ol>" : "") + "</div>" : "");
+}
+function boxGuess() { var b = state.addBox, g = b.kind ? [] : kindGuess(b.title); return g.map(function (n) { return '<button class="btn btn-sm btn-ghost" type="button" data-ackind="' + esc(n) + '">' + esc(n) + "?</button>"; }).join(""); }
+/* a pick in the box: the deadline follows the kind and the job until the person types one */
+function boxPick(k, v) {
+  var b = state.addBox; b[k] = v; if (k === "due") b.dueOwn = true; if (k === "job" || k === "kind") { if (!b.dueOwn && (b.kind || k === "kind")) { if (b.where !== "warn" || kindDue(b.kind, boxJob(b))) b.due = kindDue(b.kind, boxJob(b)); } }
+  var e = document.getElementById("acKind"); if (!e || k === "due" || k === "list" || k === "owner") return; if (k === "kind") { b.kOpen = false; b.keep = []; } e.innerHTML = boxKindHtml(); var d = document.querySelector('.w4-add [data-ac="due"]'); if (d) d.value = b.due || ""; if (k === "kind" && (d = e.querySelector(".st-pick"))) d.focus();
 }
 function boxOpen(where, list) { return !!state.addBox && state.addBox.where === where && state.addBox.by === state.who && (where !== "job" || state.addBox.at === state.job) && (list === undefined || state.addBox.list === list); }
 function openBox(o) {
-  var old = state.addBox; state.addBox = Object.assign({ list: LR("do"), job: "", owner: state.who, title: old && !o.title && old.where === o.where ? old.title : "", due: "", asked: "", warn: "", by: state.who, at: state.job }, o);
+  var old = state.addBox; state.addBox = Object.assign({ list: LR("do"), job: "", owner: state.who, title: old && !o.title && old.where === o.where ? old.title : "", due: "", asked: "", warn: "", kind: "", kOpen: false, by: state.who, at: state.job }, o);
   if (o.where !== "warn") { renderAll(); var ti = document.getElementById("acTitle"); if (ti) { ti.focus(); if (ti.scrollIntoView) ti.scrollIntoView({ block: "nearest", inline: "nearest" }); } }
 }
 function closeBox() { var w = state.addBox && state.addBox.where; state.addBox = null; if (w === "warn") closeDlg(); else renderAll(); }
@@ -1276,12 +1476,13 @@ function boxAdd(open) {
   var b = state.addBox; if (!b) return; var t = b.title.replace(/\s+/g, " ").trim();
   if (!t) { var e = document.getElementById("acErr"); if (e) e.textContent = "Type the task first."; return; }
   if (LN().indexOf(b.list) < 0) b.list = LR("do");
-  var job = b.where === "job" ? state.job : b.where === "board" && state.filter !== "all" ? state.filter : b.job;
+  var job = boxJob(b); if (b.kind) t = b.kind + ": " + (t.indexOf(b.kind + ":") === 0 ? t.slice(b.kind.length + 1).trim() : t);
   save();
   var c = makeCard({ job: job, list: b.list, title: t + (b.due ? " | " + dShort(b.due) : ""), owner: b.owner, due: b.due || "", asked: b.asked, warn: b.warn });
+  if (b.kind && (b.keep || []).length) onlySteps(c, b.keep.map(function (x) { return c.id + "-" + x; }));
   if (b.where === "warn") { state.addBox = null; closeDlg(); renderAll(); toast("Card added to " + c.list + " for " + P(c.owner) + "."); if (open) openDlg(cardDetail(c.id)); return; }
   if (b.where === "mine") mineFold().later = false;
-  b.title = ""; renderAll(); toast("Card added to " + c.list + (b.where === "mine" ? (J(c.job) ? ", " + J(c.job).short : ", no job") + ". It has no date yet." : "."));
+  b.title = ""; if (b.kind) { b.kind = b.due = ""; b.dueOwn = false; b.keep = []; } renderAll(); toast("Card added to " + c.list + (b.where === "mine" ? (J(c.job) ? ", " + J(c.job).short : ", no job") + (c.due ? "." : ". It has no date yet.") : "."));
   if (open) { state.addBox = null; renderAll(); openDlg(cardDetail(c.id)); return; }
   var ti = document.getElementById("acTitle"); if (ti) ti.focus();
 }
@@ -1480,7 +1681,7 @@ function cardHtml(c) {
   var bd = function (ic, t, tip, cls) { return '<span class="cb' + (cls ? " " + cls : "") + '" title="' + tip + '"><i class=' + ic + "></i>" + t + "</span>"; };
   var stp = nd && nd !== c.due ? "The next step is" : "It is", due = !nd ? '<span class="cb">No date</span>' :
     bd("i-clock", dShort(nd) + (late ? '<span class="sr">, late</span>' : ""), dnc ? "Done. The date was " + dShort(nd) : late ? "Late. " + stp + " due on " + dShort(nd) : stp + " due on " + dShort(nd), dnc ? "good" : late ? "bad" : nd <= addDays(TODAY(), 1) ? "warn" : "");
-  var n = c.steps.length, dn = c.steps.filter(function (s) { return s.done; }).length;
+  var n = needed(c).length, dn = needed(c).filter(stepOff).length;
   var st = n ? bd("i-steps", dn + "/" + n, dn + " of " + n + " steps done" + (c.starter ? ". These are the starter steps" : ""), dn === n ? "good" : "") : "";
   var nf = c.files.filter(function (f) { return !f.removed; }).length, nc = c.comments.length;
   var fl = (nf ? bd("i-clip", nf, nf + (nf === 1 ? " attachment" : " attachments")) : "") + (nc ? bd("i-comment", nc, nc + (nc === 1 ? " comment" : " comments")) : "");
@@ -1489,7 +1690,7 @@ function cardHtml(c) {
     var sts = its.map(function (l) { return l.st; }), same = sts.every(function (x) { return x === sts[0]; });
     itl = '<span class="ilink" data-openline="' + its[0].id + '" title="' + esc(its.map(function (l) { return sn(l) + ": " + ST[l.st]; }).join("\n")) + '"><i class=i-link></i><span>' + (its.length === 1 ? esc(sn(its[0])) + " &middot; " + esc(ST[its[0].st]) : its.length + " items &middot; " + (same ? "all " + esc(ST[sts[0]]).toLowerCase() : esc(its.map(sn).join(", ")))) + "</span></span>";
   }
-  return '<div class="tcard c1' + (dnc ? " w4-dn" : "") + '" draggable="true" data-card="' + c.id + '" tabindex="0"><div class="k-row">' + jobLabel(c.job) + (kind ? '<span class="c1-kind">' + tx(kind) + "</span>" : "") + trainTag(c.job) + '</div><div class="w4-ct">' + doneTick(c) + '<div class="tcard-title c1-title' + (kind ? " up" : "") + '">' + tx(title) + "</div></div>" + itl + '<div class="tcard-meta"><span class="cbs">' + due + st + fl + "</span>" + faces(c) + "</div></div>";
+  return '<div class="tcard c1' + (dnc ? " w4-dn" : "") + '" draggable="true" data-card="' + c.id + '" tabindex="0"><div class="k-row">' + jobLabel(c.job) + (kind ? '<span class="c1-kind">' + tx(kind) + "</span>" : "") + trainTag(c.job) + '</div><div class="w4-ct">' + doneTick(c) + '<div class="tcard-title c1-title' + (kind ? " up" : "") + '">' + tx(title) + "</div></div>" + (nextStep(c) ? '<div class="st-next">Next: ' + tx(nextStep(c)) + "</div>" : "") + itl + '<div class="tcard-meta"><span class="cbs">' + due + st + fl + "</span>" + faces(c) + "</div></div>";
 }
 /* where: "board" for the Ops board, "job" for a job's Tasks tab. On the job, a list with no card starts folded to a strip. */
 function boardHtml(filter, where) {
@@ -1535,8 +1736,10 @@ function mineRows(who) {
   D.cards.forEach(function (c) {
     if (isDone(c) || !live(c)) return;
     var h = cardHead(c); stepIds(c);
-    if (c.owner === who || c.members.indexOf(who) >= 0) rows.push({ due: nextDue(c), what: h, job: c.job, late: isLate(c), card: c.id, list: c.list, kind: c.owner === who ? "" : "you are on it", given: (c.given || {})[who] || null });
-    c.steps.forEach(function (s, si) { if (s.who === who && !s.done) rows.push({ due: s.due, what: s.t, on: h, job: c.job, late: !!s.due && s.due < t, card: c.id, step: c.id + ":" + si, sid: s.id, list: c.list, kind: "step", given: s.given || null }); });
+    var on = c.owner === who || c.members.indexOf(who) >= 0, now = guided(c) ? c.steps[stepNow(c)] : null;
+    if (on) rows.push({ next: nextStep(c), due: nextDue(c), what: h, job: c.job, late: isLate(c), card: c.id, list: c.list, kind: c.owner === who ? "" : "you are on it", given: (c.given || {})[who] || null });
+    /* a step that came with the kind of work and has no date shows when it is its turn, and not beside its own card, or 1 card would fill the list */
+    c.steps.forEach(function (s, si) { if (s.who === who && !stepOff(s) && (!s.k || s.due || s.given || (!on && (s === now || (D.people[who] || {}).role === "freelancer")))) rows.push({ due: s.due, what: s.t, on: h, job: c.job, late: !!s.due && s.due < t, card: c.id, step: c.id + ":" + si, sid: s.id, list: c.list, kind: "step", given: s.given || null }); });
   });
   return rows.sort(function (a, b) { return (a.due || "9") < (b.due || "9") ? -1 : (a.due || "9") > (b.due || "9") ? 1 : 0; });
 }
@@ -1582,6 +1785,7 @@ function renderMine() {
     var off = mine ? "" : ' disabled title="Ticks are off while you read this list"', km = r.step ? null : /^([^:]{2,40}:)(\s*.+)$/.exec(r.what), jb = J(r.job), sub = [];
     var tick = r.step ? '<input type="checkbox" class="rtick" data-step="' + r.step + '" data-sid="' + esc(r.sid) + '"' + (r.back !== undefined || r.isDone ? " checked" : "") + off + ' aria-label="' + (r.isDone ? "Untick" : "Tick") + " this step: " + tx(r.what) + '">' : doneTick(cardById(r.card), !mine);
     if (r.on) sub.push("Step on " + tx(r.on)); else if (r.kind) sub.push(esc(mine ? cap(r.kind) : cap(r.kind.replace("you are", P(who) + " is"))));
+    if (r.next) sub.push("Next: " + tx(r.next));
     if (jb && jb.real === false) sub.push("Sample job");
     if (r.given && !r.isDone) sub.push("from " + esc(PL(r.given.by)) + ", " + (r.given.at === t ? "today" : dShort(r.given.at)));
     return '<div class="c3-row' + (r.isDone ? " w4-drow" : "") + '">' + tick + '<div class="c3-t"><span class="linky" role="button" tabindex="0" data-card="' + r.card + '">' + (km ? '<span class="c3-k">' + tx(km[1]) + "</span>" + tx(km[2]) : tx(r.what)) + "</span>" + (sub.length ? '<span class="small">' + sub.join(" &middot; ") + "</span>" : "") + "</div>" +
@@ -1615,7 +1819,7 @@ function cv4(id) { if (!state.cv || state.cv.id !== id) state.cv = { id: id, txt
 function stepIds(c) { c.steps.forEach(function (s) { if (!s.id) s.id = nid("s"); }); }
 /* a step is found by its own number, so a change by someone else never moves a tick or a text to another step */
 function stepById(c, id) { stepIds(c); return c.steps.filter(function (s) { return s.id === id; })[0]; }
-function txtBase(c, k) { return k === "title" ? c.title : k === "desc" ? c.desc || "" : k === "asked" ? c.asked || "" : k.slice(0, 2) === "s:" ? (stepById(c, k.slice(2)) || { t: "" }).t : k.slice(0, 2) === "c:" ? (c.comments.filter(function (x) { return x.id === k.slice(2); })[0] || { t: "" }).t : ""; }
+function txtBase(c, k) { return k === "title" ? c.title : k === "desc" ? c.desc || "" : k === "asked" ? c.asked || "" : k.slice(0, 2) === "s:" ? (stepById(c, k.slice(2)) || { t: "" }).t : k.slice(0, 2) === "c:" ? (c.comments.filter(function (x) { return x.id === k.slice(2); })[0] || { t: "" }).t : ""; } /* "ch:" is the line of Changes asked */
 /* what each opened text stood on when it was opened. A text that was not touched follows the card; one that was typed keeps its old ground, so saving it can tell that someone else was first */
 function cvWas(c, v) { Object.keys(v.was).forEach(function (k) { if (v.txt[k] === undefined) delete v.was[k]; }); Object.keys(v.txt).forEach(function (k) { var b = txtBase(c, k); if (v.was[k] === undefined) v.was[k] = b; else if (v.was[k] !== b && v.txt[k] === v.was[k]) v.txt[k] = v.was[k] = b; }); }
 function cardDirty() {
@@ -1625,25 +1829,29 @@ function cardDirty() {
 /* writes 1 typed text to the card; returns what is wrong, or "" */
 function putText(c, k, v) {
   v = v.trim(); var x;
-  if (k === "title") { v = v.replace(/\s+/g, " "); if (!v) return "Type a title."; if (v !== c.title) { clog(c, "Title changed from \"" + c.title + "\""); c.title = v; } }
+  if (k === "title") { v = v.replace(/\s+/g, " "); if (!v) return "Type a title."; if (v !== c.title) { clog(c, "Title changed from \"" + c.title + "\""); kindTitle(c, v); } }
   else if (k === "desc") { if (v !== (c.desc || "")) { c.desc = v; clog(c, "Description changed"); } }
   else if (k === "asked") { if (v !== (c.asked || "")) { c.asked = v; clog(c, "Asked by changed"); } }
   else if (k === "comment") { if (!v) return "Write the comment first."; c.comments.push({ id: nid("cm"), t: v, who: state.who, at: nowStamp(), ed: null }); }
   else if (k === "newstep") { if (!v) return "Type the step first."; var ns = state.cv.ns || {}; x = { t: v, done: false, who: ns.who === undefined ? state.who : ns.who, due: ns.due || "" }; giveStep(x); c.steps.push(x); clog(c, "Step added: " + v); }
-  else if (k.slice(0, 2) === "s:") { if (!v) return "Type the step first."; x = stepById(c, k.slice(2)); if (!x) return "Someone deleted this step. Copy your text if you need it, then press Cancel."; if (x.t !== v) { clog(c, "Step changed from \"" + x.t + "\""); x.t = v; delete x.orig; } }
+  else if (k.slice(0, 2) === "s:") { if (!v) return "Type the step first."; x = stepById(c, k.slice(2)); if (!x) return "Someone deleted this step. Copy your text if you need it, then press Cancel."; if (x.t !== v) { clog(c, "Step changed from \"" + x.t + "\""); x.t = v; delete x.orig; if (x.k) x.ed = true; } }
+  else if (k.slice(0, 3) === "ch:") { if (!v) return "Type what to change."; x = stepById(c, k.slice(3)); if (!x) return "Someone deleted this step. Copy your text if you need it, then press Cancel."; askAgain(c, x.id, v, (state.cv.rnd || {})[x.id]); }
   else if (k.slice(0, 2) === "c:") { if (!v) return "Write the comment first."; x = c.comments.filter(function (z) { return z.id === k.slice(2); })[0]; if (!x) return "This comment was deleted. Copy your text if you need it, then press Cancel."; if (x.t !== v) { x.t = v; x.ed = { who: state.who, at: nowStamp() }; } }
   return "";
 }
 function saveText(keys) {
   var c = cardById(state.cv.id), bad = "", put = [];
-  keys.forEach(function (k) { if (!bad && !state.cv.txt[k].trim() && k !== "desc" && k !== "asked") bad = k === "title" ? "Type a title." : k === "comment" || k.slice(0, 2) === "c:" ? "Write the comment first." : "Type the step first."; else put.push(k); });
+  keys.forEach(function (k) { if (!bad && !state.cv.txt[k].trim() && k !== "desc" && k !== "asked") bad = k === "title" ? "Type a title." : k === "comment" || k.slice(0, 2) === "c:" ? "Write the comment first." : k.slice(0, 3) === "ch:" ? "Type what to change." : "Type the step first."; else put.push(k); });
   var e; if (bad) { e = document.getElementById("cvErr"); if (e) { e.textContent = bad; if (e.scrollIntoView) e.scrollIntoView({ block: "nearest" }); } return false; }
   if (!canCost()) put = put.filter(function (k) { return k === "comment" || k.slice(0, 2) === "c:"; });
-  put.forEach(function (k) { if (!bad && (k.slice(0, 2) === "s:" && !stepById(c, k.slice(2)) || k.slice(0, 2) === "c:" && txtBase(c, k) === "")) bad = putText(c, k, state.cv.txt[k]); });
+  put.forEach(function (k) { if (!bad && (k.slice(0, 2) === "s:" && !stepById(c, k.slice(2)) || k.slice(0, 3) === "ch:" && !stepById(c, k.slice(3)) || k.slice(0, 2) === "c:" && txtBase(c, k) === "")) bad = putText(c, k, state.cv.txt[k]); });
   /* someone else changed the same text while this one was typed: it is shown first, and the next Save writes over it */
   put.forEach(function (k) { var b = txtBase(c, k), w = state.cv.was[k]; if (w === undefined || String(w).trim() === String(b).trim() || String(b).trim() === state.cv.txt[k].trim()) return; state.cv.was[k] = b; bad = (bad ? bad + " " : "") + (k === "title" ? "The title" : k === "desc" ? "The description" : k === "asked" ? "Asked by" : k.slice(0, 2) === "s:" ? "The step" : "The comment") + " was changed by someone else while you were typing. It now says: \u201c" + (b || "nothing") + "\u201d. Press Save again to put yours in its place, or Cancel to keep theirs."; });
   if (bad) { e = document.getElementById("cvErr"); if (e) { e.textContent = bad; if (e.scrollIntoView) e.scrollIntoView({ block: "nearest" }); } return false; }
-  save(); put.forEach(function (k) { putText(c, k, state.cv.txt[k]); delete state.cv.txt[k]; });
+  /* the steps before the title: another kind in the title takes away the steps nobody worked on. What could not be written keeps its text, and is said */
+  var rank = function (k) { return /^(s|ch):/.test(k) ? 0 : 1; }; put.sort(function (a, b) { return rank(a) - rank(b); });
+  save(); put.forEach(function (k) { var no = putText(c, k, state.cv.txt[k]); if (no) bad = no; else delete state.cv.txt[k]; });
+  if (bad) { cardAgain(); e = document.getElementById("cvErr"); if (e) { e.textContent = bad; if (e.scrollIntoView) e.scrollIntoView({ block: "nearest" }); } return false; }
   return true;
 }
 /* leaving a card with text typed and not saved: save, discard, or keep editing. next is what to do after. */
@@ -1667,6 +1875,7 @@ function popHtml(c) {
   if (pop === "job") return wrap("Job", '<input class="inp" id="cpJobQ" type="search" placeholder="Search jobs" aria-label="Search jobs"><div class="w4-plist">' + pickJobs().map(function (k) { return '<label class="w4-pr" data-cpname="' + esc((J(k).short + " " + J(k).name + " " + clientName(k)).toLowerCase()) + '"><input type="checkbox" data-cpjob="' + k + '"' + (k === c.job ? " checked" : "") + ">" + jobLabel(k) + "</label>"; }).join("") + '</div><span class="small">A card holds 1 job. Untick it to take the card off.</span>');
   if (pop === "dates") return wrap("Dates", '<label class="small" for="cpDue">Final deadline</label><div class="k-row"><input class="dt" id="cpDue" type="date" data-cf="due" value="' + esc(c.due) + '">' + (c.due ? '<button class="btn btn-sm btn-ghost" type="button" data-cpnodue="1">Remove the date</button>' : "") + '</div><span class="small">Each step has its own date, under Steps.</span>');
   if (pop === "members") return wrap("Members", '<div class="w4-plist">' + peopleList(c.owner).map(function (o) { var own = o[0] === c.owner; return '<label class="w4-pr"><input type="checkbox" data-cpmem="' + o[0] + '"' + (own || c.members.indexOf(o[0]) >= 0 ? " checked" : "") + (own ? " disabled" : "") + ">" + face(o[0]) + "<span>" + esc(o[1]) + (own ? ' <span class="small">owner</span>' : "") + "</span></label>"; }).join("") + "</div>");
+  if (pop === "kind") return wrap("Kind of work", kindList(kindOf(c)));
   if (pop === "item") {
     var fr = c.job ? jl(c.job).filter(function (l) { var k = l.card && cardById(l.card); return l.card !== id && (!k || k.list === ARCH) && l.st !== "dropped"; }) : [];
     return wrap("Link an item", !c.job ? '<span class="small">An item belongs to a job, so pick the job of this card first.</span>' : fr.length ? '<div class="w4-plist">' + fr.map(function (l) { return '<button class="w1-mi" type="button" data-ilink="' + l.id + '"><span>' + esc(l.n) + '</span><span class="small">' + esc(ST[l.st]) + "</span></button>"; }).join("") + '</div><span class="small">Items of ' + esc(J(c.job).short) + " with no card yet.</span>" : '<span class="small">Every item of ' + esc(J(c.job).short) + " has a card already.</span>");
@@ -1681,16 +1890,22 @@ function cardDetail(id) {
   var linkSel = function (s, i) { if (!linkable.length || free) return ""; var cur = s.item && (s.act === "yes" || s.act === "book") ? s.item + ":" + s.act : ""; return '<div class="lnk"><select class="sel slink' + (cur ? "" : " slink-none") + '" data-slink="' + id + ":" + i + '" data-sid="' + esc(s.id) + '" aria-label="What ticking this step does"><option value="">Ticking it changes no item</option>' + linkable.map(function (x) { return [["yes", "Client said yes"], ["book", "Booked"]].map(function (a) { var vv = x.id + ":" + a[0]; return '<option value="' + vv + '"' + (vv === cur ? " selected" : "") + ">Ticks " + a[1] + " on " + esc(sn(x)) + "</option>"; }).join(""); }).join("") + "</select></div>"; };
   /* text a freelancer reads with an amount blanked out cannot be edited by them, or the amount would be lost */
   var may = function (t) { return hideAmt(t) === String(t === null || t === undefined ? "" : t) && (canMoney() || String(t || "").indexOf("(hidden)") < 0); }; /* a text with a hidden part cannot be changed by the person it is hidden from */
+  var more = c.steps.filter(function (s) { return s.k && !stepOff(s) && !s.item; }).length > 1, gd = guided(c) && !isDone(c), at = gd ? stepNow(c) : -1, atK = gd ? c.steps.map(function (s) { return s.k && !stepOff(s); }).indexOf(true) : -1, ag = gd && !free ? againAt(c) : -1, first = c.steps.map(function (s) { return !!s.k; }).indexOf(true), left0 = gd ? yesLeft(c) : [];
   var stepRows = c.steps.map(function (s, i) {
-    var late = !s.done && s.due && s.due < TODAY() && !isDone(c), key = id + ":" + i, k = "s:" + i, sk = "s:" + s.id, sid = '" data-sid="' + esc(s.id);
+    var born = stepBorn(c, s), tags = (s.y && !s.na ? '<span class="badge badge-muted">' + (s.y === "client" ? "Client's yes" : "Our yes") + "</span>" : "") + "";
+    /* the open yes: said, or not yet */
+    var ck = "ch:" + s.id, yes = free || !s.y || !(i === at || i === atK || left0.indexOf(s) >= 0) ? "" : T[ck] !== undefined ? '<div class="w4-se"><textarea class="inp" rows="2" data-ctx="' + esc(ck) + '" placeholder="What to change, in 1 line" aria-label="What to change">' + esc(T[ck]) + "</textarea>" + saveBtns(esc(ck)) + "</div>" :
+      '<div class="st-yes"><button class="btn btn-sm" type="button" data-styes="' + esc(s.id) + '">Yes</button><button class="btn btn-sm btn-ghost" type="button" data-stno="' + esc(s.id) + '">Changes asked</button></div>';
+    if (i === ag) yes = '<div class="st-yes"><button class="btn btn-sm btn-ghost" type="button" data-stagain="' + esc(s.id) + '"><i class=i-undo></i>Do again</button></div>';
+    var late = !stepOff(s) && s.due && s.due < TODAY() && !isDone(c), key = id + ":" + i, k = "s:" + i, sk = "s:" + s.id, sid = '" data-sid="' + esc(s.id);
     var li = s.item && (s.act === "yes" || s.act === "book") ? itemById(s.item) : null;
     if (T[sk] === undefined || free) {
       var lt = li ? '<span class="r-slink"><i class=i-link></i>Also ticks ' + (s.act === "yes" ? "Client said yes" : "Booked") + " on " + esc(sn(li)) + "</span>" : "";
-      return '<div class="r-step' + (s.done ? " done" : "") + (late ? " late" : "") + '"><input type="checkbox" data-step="' + key + sid + '"' + (s.done ? " checked" : "") + (free && s.who !== state.who ? " disabled" : "") + ' aria-label="Done: ' + tx(s.t) + '"><button class="r-st" type="button"' + (may(s.t) && !free ? ' data-ctxedit="' + k + sid + '" aria-label="Edit step: ' + tx(s.t) + '"' : " disabled") + '><span class="r-stt">' + (s.t ? tx(s.t) : '<span class="miss">empty step</span>') + "</span>" + lt + '</button><span class="r-sd small' + (late ? " bad-text" : "") + '"' + (late ? ' title="This step is late"' : "") + ">" + (s.due ? dShort(s.due) + (late ? '<span class="sr">, late</span>' : "") : "") + "</span>" + (s.who ? face(s.who) : '<span class="face r-nof" title="Nobody"><i class=i-user></i></span>') + (free ? "" : '<button class="x r-sx" type="button" data-sdel="' + key + sid + '" aria-label="Delete step" title="Delete step"><i class=i-x></i></button>') + "</div>";
+      return (gd && first > 0 && i === first && kindOf(c) ? '<div class="small st-sep">' + esc(kindOf(c)) + "</div>" : "") + '<div class="r-step' + (s.done ? " done" : s.na ? " na" : "") + (i === at ? " now" : "") + (late ? " late" : "") + '"><input type="checkbox" data-step="' + key + sid + '"' + (s.done ? " checked" : "") + (free && s.who !== state.who ? " disabled" : "") + ' aria-label="Done: ' + tx(s.t) + '"><button class="r-st" type="button"' + (may(s.t) && !free ? ' data-ctxedit="' + k + sid + '" aria-label="Edit step: ' + tx(s.t) + '"' : " disabled") + '>' + (tags ? '<span class="st-tx">' : "") + '<span class="r-stt">' + (s.t ? tx(s.t) : '<span class="miss">empty step</span>') + "</span>" + (tags ? tags + "</span>" : "") + lt + '</button><span class="r-sd small' + (late ? " bad-text" : "") + '"' + (late ? ' title="This step is late"' : "") + ">" + (s.na && !s.done ? (free ? "Not needed" : '<button class="btn btn-sm btn-ghost" type="button" data-stna="' + esc(s.id) + '" title="Needed again" aria-label="Not needed. Press if it is needed again: ' + tx(s.t) + '"><i class=i-undo></i>Not needed</button>') : s.due ? dShort(s.due) + (late ? '<span class="sr">, late</span>' : "") : "") + "</span>" + (gd && more && !free && s.k && !stepOff(s) ? '<button class="btn btn-sm st-only" type="button" data-stonly="' + esc(s.id) + '" aria-label="Only this step is needed: ' + tx(s.t) + '">Only this</button>' : "") + (s.who ? face(s.who) : '<span class="face r-nof" title="Nobody"><i class=i-user></i></span>') + (free ? "" : born && stepOff(s) ? '<span class="r-sx"></span>' : born ? '<button class="x r-sx" type="button" data-stna="' + esc(s.id) + '" aria-label="Not needed: ' + tx(s.t) + '" title="Not needed"><i class=i-x></i></button>' : '<button class="x r-sx" type="button" data-sdel="' + key + sid + '" aria-label="Delete step" title="Delete step"><i class=i-x></i></button>') + "</div>" + yes;
     }
-    return '<div class="w4-se"><textarea class="inp" rows="2" data-ctx="' + k + sid + '" aria-label="Step">' + esc(T[sk]) + '</textarea><div class="w4-ser"><input class="dt" type="date" value="' + esc(s.due) + '" data-sdue="' + key + sid + '" aria-label="Step date"><select class="sel" data-swho="' + key + sid + '" aria-label="Step person">' + peopleOpts(s.who, true) + '</select><button class="btn btn-sm btn-danger" type="button" data-sdel="' + key + sid + '">Delete step</button></div>' + linkSel(s, i) + saveBtns(k, "", s.id) + "</div>";
+    return '<div class="w4-se"><textarea class="inp" rows="2" data-ctx="' + k + sid + '" aria-label="Step">' + esc(T[sk]) + '</textarea><div class="w4-ser"><input class="dt" type="date" value="' + esc(s.due) + '" data-sdue="' + key + sid + '" aria-label="Step date"><select class="sel" data-swho="' + key + sid + '" aria-label="Step person">' + peopleOpts(s.who, true) + "</select>" + (guided(c) && !s.done ? '<button class="btn btn-sm" type="button" data-stna="' + esc(s.id) + '">' + (s.na ? "Needed again" : "Not needed") + "</button>" + (more && s.k && !s.na ? '<button class="btn btn-sm" type="button" data-stonly="' + esc(s.id) + '">Only this step</button>' : "") : "") + '<button class="btn btn-sm btn-danger" type="button" data-sdel="' + key + sid + '">Delete step</button></div>' + linkSel(s, i) + saveBtns(k, "", s.id) + "</div>";
   }).join("");
-  var ns = v.ns || (v.ns = { due: "", who: state.who }), nDone = c.steps.filter(function (s) { return s.done; }).length;
+  var ns = v.ns || (v.ns = { due: "", who: state.who }), need = needed(c), nDone = need.filter(stepOff).length, kn = kindOf(c), kd = free || isDone(c) ? [] : kindSteps(kn), bring = kd.length && !c.steps.some(function (s) { return kd.some(function (d) { return d.id === s.k; }); }) ? '<div><button class="btn btn-sm btn-ghost" type="button" data-stadd="1">Add the ' + stepsWord(kd.length) + " of " + esc(kn) + "</button></div>" : "";
   var newStep = free ? "" : T.newstep === undefined ? '<div><button class="btn btn-sm" type="button" data-cpop="steps"><i class=i-plus></i>Add a step</button></div>' : '<div class="w4-se"><textarea class="inp" rows="2" data-ctx="newstep" placeholder="What has to be done" aria-label="New step">' + esc(T.newstep) + '</textarea><div class="w4-ser"><input class="dt" type="date" data-ns="due" value="' + esc(ns.due) + '" aria-label="Step date"><select class="sel" data-ns="who" aria-label="Step person">' + peopleOpts(ns.who, true) + "</select></div>" + saveBtns("newstep", "Add step") + "</div>";
   /* every section: an icon in the left column, its name, its small button at the right edge, then what it holds */
   var sec = function (ic, name, act, body, cls) { return '<div class="dlg-sec cs' + (cls ? " " + cls : "") + '"><i class=' + ic + "></i><h4>" + name + "</h4>" + (act ? '<span class="cs-a">' + act + "</span>" : "") + '<div class="cs-b">' + body + "</div></div>"; };
@@ -1709,7 +1924,8 @@ function cardDetail(id) {
   var facts = '<div class="w4-facts cs-in"><div><span class="k-lab">Job</span><span class="k-row">' + jobLabel(c.job, fixedJob || !c.job ? "" : '<button type="button" data-cjobx="1" aria-label="Take this card off the job" title="Take off the job"><i class=i-x></i></button>', true) + (fixedJob ? "" : plus("job", "Pick a job", c.job ? "i-edit" : "i-plus")) + trainTag(c.job) + (payOf ? '<span class="small">Follows its supplier invoice</span>' : "") + "</span></div>" +
     '<div><span class="k-lab">Owner</span><span class="k-row">' + face(c.owner) + '<select class="sel" data-cf="owner" data-id="' + id + '" aria-label="Owner"' + (free ? " disabled" : "") + ">" + peopleOpts(c.owner) + "</select></span></div>" +
     ('<div><span class="k-lab">Final deadline</span><span class="k-row"><button class="badge ' + (isDone(c) ? "badge-good" : dl ? "badge-bad" : "badge-muted") + ' w4-due" type="button"' + (free ? " disabled" : ' data-cpop="dates"') + (dl ? ' title="Late"' : "") + "><i class=i-clock></i>" + (c.due ? dShort(c.due) : "No date") + (dl ? '<span class="sr">, late</span>' : "") + "</button>" + (nd && nd !== c.due ? '<span class="small' + (isLate(c) ? " bad-text" : "") + '">Next step ' + dShort(nd) + (isLate(c) ? '<span class="sr">, late</span>' : "") + "</span>" : "") + "</span></div>") +
-    '<div><span class="k-lab">Members</span><span class="k-row">' + mem.map(function (p) { return '<span class="mem">' + face(p) + esc(PL(p)) + (free ? "" : '<button type="button" data-rmmem="' + id + ":" + p + '" aria-label="Take ' + esc(P(p)) + ' off" title="Take off"><i class=i-x></i></button>') + "</span>"; }).join("") + (free ? (mem.length ? "" : '<span class="small">nobody</span>') : plus("members", "Add a member", "i-plus")) + "</span></div>" + "</div>";
+    '<div><span class="k-lab">Members</span><span class="k-row">' + mem.map(function (p) { return '<span class="mem">' + face(p) + esc(PL(p)) + (free ? "" : '<button type="button" data-rmmem="' + id + ":" + p + '" aria-label="Take ' + esc(P(p)) + ' off" title="Take off"><i class=i-x></i></button>') + "</span>"; }).join("") + (free ? (mem.length ? "" : '<span class="small">nobody</span>') : plus("members", "Add a member", "i-plus")) + "</span></div>" +
+    (kindsOn() && (kn || !free) ? '<div><span class="k-lab">Kind of work</span><span class="k-row w4-ab"><button class="sel st-pick" type="button" data-cpop="kind" aria-expanded="' + (v.pop === "kind") + '" aria-label="Kind of work: ' + esc(kn || "not picked") + '"' + (free || !may(c.title) ? " disabled" : "") + ">" + esc(kn || "Not picked") + "</button>" + (v.pop === "kind" ? popHtml(c) : "") + "</span></div>" : "") + "</div>";
   var text = function (k, lab, val, ph, rows, ic, cls) {
     if (free) return val ? sec(ic, lab, "", '<div class="w4-pre">' + tx(val) + "</div>", cls) : "";
     return sec(ic, lab, T[k] === undefined && val && may(val) ? '<button class="btn btn-ico" type="button" data-ctxedit="' + k + '" aria-label="Edit: ' + lab + '" title="Edit"><i class=i-edit></i></button>' : "",
@@ -1717,7 +1933,7 @@ function cardDetail(id) {
   };
   var items = lines.map(function (l) { return itemBox(l, id); }).join("") + (payOf ? payBox(payOf, id) : "");
   var itemSec = (free && !items) ? "" : sec("i-receipt", "Items on the quotes table" + (payOf ? itip("The link to the invoice is fixed: the card follows it.") : ""), "", items + (payOf || free ? "" : '<div class="w4-ab"><button class="btn btn-sm" type="button" data-cpop="item"><i class=i-plus></i>Link an item</button>' + (v.pop === "item" ? popHtml(c) : "") + "</div>"));
-  var stepSec = sec("i-steps", "Steps" + (c.starter ? ' <span class="badge badge-muted" title="Change them freely">starter steps</span>' : ""), "", (c.steps.length ? '<div class="pb' + (nDone === c.steps.length ? " all" : "") + '"><span class="small">' + nDone + " of " + c.steps.length + '</span><span class="pb-t"><span style="width:' + Math.round(nDone / c.steps.length * 100) + '%"></span></span></div>' : "") + stepRows + newStep);
+  var stepSec = sec("i-steps", "Steps" + (c.starter ? ' <span class="badge badge-muted" title="Change them freely">starter steps</span>' : ""), "", (gd ? stepTrack(c, at) : need.length ? '<div class="pb' + (nDone === need.length ? " all" : "") + '"><span class="small">' + nDone + " of " + need.length + '</span><span class="pb-t"><span style="width:' + Math.round(nDone / need.length * 100) + '%"></span></span></div>' : "") + stepRows + bring + newStep);
   var fs = c.files.filter(function (f) { return !f.removed && !hidFile(f); }), nr = c.files.filter(function (f) { return f.removed && !hidFile(f); }).length, nh = c.files.filter(function (f) { return !f.removed && hidFile(f); }).length;
   var att = sec("i-clip", "Attachments", "", fs.map(function (f) { return '<div class="w4-att"><i class=' + (f.url ? "i-link" : "i-file") + '></i><span class="w4-attn">' + fileOpenHtml(f) + '<span class="small">' + [esc(f.kind || (f.url ? "Link" : "")), byWhen(f)].filter(Boolean).join(", ") + "</span></span>" + (free || lockFile(f) ? "" : '<button class="btn btn-ico" type="button" data-cfedit="' + f.id + '" aria-label="Edit ' + tx(f.label) + '" title="Edit"><i class=i-edit></i></button><button class="x" type="button" data-cfdel="' + f.id + '" aria-label="Remove ' + tx(f.label) + '" title="Remove"><i class=i-x></i></button>') + "</div>"; }).join("") +
     (nh ? '<div class="small">' + nh + " file" + (nh === 1 ? " is" : "s are") + " not shown: client papers are for people who may see client prices.</div>" : "") +
@@ -1749,13 +1965,14 @@ function moveForm(id) {
 function copyForm(id) {
   var c = cardById(id), back = function () { openDlg(cardDetail(id)); };
   formDlg("Copy card", "The copy takes the job, the description and the steps, unticked. Comments, attachments and items stay on the first card.", [{ k: "title", label: "Title", value: hideAmt(c.title), req: true }, { k: "list", label: "List", type: "select", value: c.list, options: LN().map(function (L) { return [L, L]; }) }], "Add card", function (v) {
-    save(); var n = makeCard({ job: c.job, list: v.list, title: v.title === hideAmt(c.title) ? c.title : v.title, owner: c.owner, due: c.due, asked: c.asked, desc: c.desc, steps: c.steps.map(function (s) { return { t: s.orig || s.t, done: false, who: s.who, due: s.due }; }) });
+    save(); var n = makeCard({ job: c.job, list: v.list, title: v.title === hideAmt(c.title) ? c.title : v.title, owner: c.owner, due: c.due, asked: c.asked, desc: c.desc, asIs: true, steps: c.steps.map(function (s) { var n = { t: s.orig || s.t, done: false, who: s.who, due: s.due }; ["k", "r", "p", "y", "again", "ed", "ka", "na"].forEach(function (f) { if (s[f]) n[f] = s[f]; }); if (s.ka) n.act = s.ka; return n; }) });
+    c.steps.forEach(function (s, i) { if (stepBorn(c, s)) n.steps[i].id = n.id + "-" + s.k; });
     n.log[0].t = "Copied from \"" + cardHead(c) + "\""; w1Back = null; closeDlg(); renderAll(); openDlg(cardDetail(n.id)); toast("Card copied.");
   }); backTo(back);
 }
 /* wave 4: clicks, typing, picks and drags. These run before the older handlers; what they take, the older ones do not see. */
 /* what a freelancer may do on a card: comments, tick their own steps, move it, add a file. The rest is not shown to them; if a press still gets here, it is stopped */
-var NOT_FREE = '[data-addcard],[data-acadd],[data-ctxedit]:not([data-ctxedit^="c:"]),[data-ctxsave]:not([data-ctxsave="comment"]):not([data-ctxsave^="c:"]),[data-sdel],[data-sdue],[data-swho],[data-slink],[data-cjobx],[data-ilink],[data-iunlink],[data-rmmem],[data-cfdel],[data-cfedit],[data-w4back],[data-cpnodue],[data-ccopy],[data-archive],[data-unarch],[data-cf]:not([data-cf="list"]),[data-cpjob],[data-cpmem],[data-cpop="steps"],[data-cpop="dates"],[data-cpop="members"],[data-cpop="job"],[data-cpop="item"]';
+var NOT_FREE = '[data-addcard],[data-acadd],[data-ctxedit]:not([data-ctxedit^="c:"]),[data-ctxsave]:not([data-ctxsave="comment"]):not([data-ctxsave^="c:"]),[data-sdel],[data-sdue],[data-swho],[data-slink],[data-cjobx],[data-ilink],[data-iunlink],[data-styes],[data-stno],[data-stna],[data-stonly],[data-stagain],[data-stadd],[data-rmmem],[data-cfdel],[data-cfedit],[data-w4back],[data-cpnodue],[data-ccopy],[data-archive],[data-unarch],[data-cf]:not([data-cf="list"]),[data-cpjob],[data-cpmem],[data-cpop="steps"],[data-cpop="dates"],[data-cpop="members"],[data-cpop="job"],[data-cpop="item"],[data-cpop="kind"],[data-kpick]';
 function notFree(t) { if (!D.people || canCost() || !t.closest(NOT_FREE)) return false; toast("Your role does not allow this. Ask " + (state.cv && dlg.open && cardById(state.cv.id) ? P(cardById(state.cv.id).owner) : "an Admin") + ".", true); return true; }
 function w4Click(e, t) {
   var x, a, c, k, m; if (notFree(t)) return true;
@@ -1766,6 +1983,10 @@ function w4Click(e, t) {
   if (cardDirty().length && (x = t.closest("#dlg [data-item],#dlg [data-openinv],#dlg [data-act],#dlg [data-stage],#dlg [data-check],#dlg [data-archive],#dlg [data-ccopy]"))) { a = ["item", "openinv", "act", "stage", "check", "archive", "ccopy"].filter(function (n) { return x.dataset[n] !== undefined; })[0]; cardGuard('[data-' + a + '="' + x.dataset[a] + '"]'); return true; }
   if ((x = t.closest("[data-addcard]"))) { var jb = !!x.closest("#t-tasks"), L = x.dataset.addcard; if (L.charAt(0) === "@") { openBox({ where: "mine", list: LR(L.slice(1)) || LR("do"), owner: mineWho() }); } else openBox({ where: jb ? "job" : "board", list: L }); return true; }
   if (t.closest("[data-acadd]")) { boxAdd(false); return true; }
+  if (t.closest("[data-ackopen]") && state.addBox) { state.addBox.kOpen = !state.addBox.kOpen; m = document.getElementById("acKind"); m.innerHTML = boxKindHtml(); if (state.addBox.kOpen) kindFocus(m); else m.querySelector(".st-pick").focus(); return true; }
+  if ((x = t.closest("#acKind [data-kpick]"))) { boxPick("kind", x.dataset.kpick); return true; }
+  if ((x = t.closest("[data-ackeep]")) && state.addBox) { k = x.dataset.ackeep; m = state.addBox.keep || []; state.addBox.keep = m.indexOf(k) >= 0 ? m.filter(function (z) { return z !== k; }) : m.concat(k); m = document.getElementById("acKind"); m.innerHTML = boxKindHtml(); Array.prototype.forEach.call(m.querySelectorAll("[data-ackeep]"), function (z) { if (z.dataset.ackeep === k) z.focus(); }); return true; }
+  if ((x = t.closest("[data-ackind]"))) { boxPick("kind", x.dataset.ackind); return true; }
   if (t.closest("[data-acx]")) { closeBox(); return true; }
   if ((x = t.closest("[data-lanemenu]"))) { state.laneMenu = state.laneMenu === x.dataset.lanemenu ? "" : x.dataset.lanemenu; k = x.dataset.lanemenu; if (k.indexOf("job|") === 0) renderJobTasks(); else renderBoard(); var lb = Array.prototype.filter.call(document.querySelectorAll("[data-lanemenu]"), function (z) { return z.dataset.lanemenu === k; })[0]; if (lb) lb.focus(); return true; }
   if ((x = t.closest("[data-laneopen]"))) { state.laneOpen[x.dataset.laneopen] = true; renderJobTasks(); return true; }
@@ -1819,7 +2040,7 @@ function w4Click(e, t) {
     a = x.dataset.cpop;
     if (a === "steps") { cv.pop = ""; if (cv.txt.newstep === undefined) cv.txt.newstep = ""; cardAgain('[data-ctx="newstep"]'); return true; }
     if (a === "attach") { cv.pop = ""; attachForm({ card: c.id }); return true; }
-    cv.pop = cv.pop === a ? "" : a; cardAgain(cv.pop === "job" ? "#cpJobQ" : cv.pop === "dates" ? "#cpDue" : cv.pop === "menu" ? "[data-cmove]" : cv.pop ? ".w4-pop button:not(.x),.w4-pop input:not(:disabled)" : ""); return true;
+    cv.pop = cv.pop === a ? "" : a; cardAgain(cv.pop === "kind" ? "[data-cpop=kind]" : cv.pop === "job" ? "#cpJobQ" : cv.pop === "dates" ? "#cpDue" : cv.pop === "menu" ? "[data-cmove]" : cv.pop ? ".w4-pop button:not(.x),.w4-pop input:not(:disabled)" : ""); if (cv.pop === "kind") kindFocus(dlg.querySelector(".w4-pop")); return true;
   }
   if (cv.pop && cv.pop !== "menu" && !t.closest(".w4-pop")) { cv.pop = ""; var wp = dlg.querySelector(".w4-pop"); if (wp) { wp.previousElementSibling.setAttribute("aria-expanded", "false"); wp.remove(); } }
   if (cv.pop === "menu" && !t.closest(".w1-pmenu")) { cv.pop = ""; var pm0 = dlg.querySelector(".w4-ch .w1-pmenu"); if (pm0) pm0.remove(); }
@@ -1830,6 +2051,19 @@ function w4Click(e, t) {
   if ((x = t.closest("[data-ilink]"))) { save(); m = itemById(x.dataset.ilink); linkItem(m, c.id); cv.pop = ""; cardAgain('[data-cpop="item"]'); toast(sn(m) + " linked."); return true; }
   if ((x = t.closest("[data-iunlink]"))) { save(); m = itemById(x.dataset.iunlink); linkItem(m, ""); cardAgain('[data-cpop="item"]'); toast(sn(m) + " unlinked. It has no card now."); return true; }
   if ((x = t.closest("[data-sdel]"))) { m = stepOf(x.dataset.sdel.split(":"), x.dataset.sid); if (!m) { cardAgain(); return true; } save(); c.steps.splice(c.steps.indexOf(m), 1); clog(c, "Step deleted: " + m.t); delete cv.txt["s:" + m.id]; cardAgain(); toast("Step deleted."); return true; }
+  if ((x = t.closest("[data-styes]"))) {
+    k = x.dataset.styes; m = stepById(c, k); if (!m) { cardAgain(); return true; }
+    a = Array.prototype.filter.call(dlg.querySelectorAll("input[data-step]"), function (z) { return z.dataset.sid === k; })[0]; if (a) { a.checked = true; a.dispatchEvent(new Event("change", { bubbles: true })); } return true;
+  }
+  if ((x = t.closest("[data-stno]"))) { k = x.dataset.stno; m = stepById(c, k); if (!m) { cardAgain(); return true; } (cv.rnd = cv.rnd || {})[k] = roundOf(c, c.steps.indexOf(m)); if (cv.txt["ch:" + k] === undefined) cv.txt["ch:" + k] = ""; cardAgain('[data-ctx="ch:' + k + '"]'); return true; }
+  if ((x = t.closest("[data-stagain]"))) { m = stepById(c, x.dataset.stagain); if (!m || !m.done) { cardAgain(); return true; } save(); a = doAgain(c, m.id); cardAgain(); toast("Round " + a + " started."); return true; }
+  if ((x = t.closest("[data-stonly]"))) { m = stepById(c, x.dataset.stonly); if (!m) { cardAgain(); return true; } save(); a = onlySteps(c, [m.id]); if (cv.txt["s:" + m.id] === m.t) delete cv.txt["s:" + m.id]; cardAgain(); toast(stepsWord(a) + " not needed. Press Not needed on a step to bring it back."); return true; }
+  if ((x = t.closest("[data-stna]"))) { m = stepById(c, x.dataset.stna); if (!m) { cardAgain(); return true; } save(); if (m.na) delete m.na; else m.na = true; clog(c, (m.na ? "Step not needed: " : "Step needed again: ") + m.t); if (cv.txt["s:" + m.id] === m.t) delete cv.txt["s:" + m.id]; cardAgain(); return true; }
+  if ((x = t.closest(".w4-pop [data-kpick]"))) {
+    a = x.dataset.kpick; cv.pop = ""; if (a === kindOf(c) && !kindSteps(a).some(function (d) { return !c.steps.some(function (s) { return s.k === d.id; }); })) { cardAgain('[data-cpop="kind"]'); return true; }
+    save(); m = setKind(c, a); if ((k = payOfCard(c.id))) syncPayCard(k); cardAgain('[data-cpop="kind"]'); toast(m.add ? stepsWord(m.add) + " came in" + (m.out ? ", " + m.out + " unused went." : ".") : a && kindSteps(a).length ? "Every step of this kind is here already." : a ? "Kind of work changed. It has no steps of its own." : "Kind of work taken off. The steps stay."); return true;
+  }
+  if (t.closest("[data-stadd]")) { save(); a = kindIn(c, kindOf(c)); clog(c, stepsWord(a) + " of " + kindOf(c) + " came in"); cardAgain(); toast(stepsWord(a) + " added."); return true; }
   if ((x = t.closest("[data-rmmem]"))) { a = x.dataset.rmmem.split(":")[1]; save(); c.members = c.members.filter(function (z) { return z !== a; }); giveCard(c); clog(c, P(a) + " taken off"); cardAgain('.w4-plus[data-cpop="members"]'); return true; }
   if ((x = t.closest("[data-cfdel]"))) { k = x.dataset.cfdel; save(); c.files.forEach(function (f) { if (f.id === k) { f.removed = { who: state.who, date: TODAY(), why: "Removed" }; clog(c, "Attachment removed: " + f.label); } }); cardAgain(); toast("Removed. Find it under Removed."); return true; }
   if ((x = t.closest("[data-cfedit]"))) { fileEditForm({ card: c.id }, x.dataset.cfedit); return true; }
@@ -1841,8 +2075,9 @@ function w4Click(e, t) {
   return false;
 }
 function w4Input(t) {
-  if (t.id === "acTitle" && state.addBox) { state.addBox.title = t.value; return true; }
+  if (t.id === "acTitle" && state.addBox) { state.addBox.title = t.value; var g = document.getElementById("acGuess"); if (g) g.innerHTML = boxGuess(); return true; }
   if (t.dataset.ctx && state.cv) { state.cv.txt[ctxKey(t, t.dataset.ctx)] = t.value; var e = document.getElementById("cvErr"); if (e) e.textContent = ""; return true; }
+  if (t.dataset.kq) { kindSearch(t); return true; }
   if (t.id === "noteBox") { noteDraft().t = t.value; return true; }
   if (t.id === "fileQ") { fileF().q = t.value; document.getElementById("fileRows").innerHTML = fileRowsHtml(jobFiles(state.job)); return true; }
   if (t.id === "cpJobQ") { var q = t.value.trim().toLowerCase(); dlg.querySelectorAll("[data-cpname]").forEach(function (r) { r.hidden = !!q && r.dataset.cpname.indexOf(q) < 0; }); return true; }
@@ -1850,8 +2085,9 @@ function w4Input(t) {
 }
 function w4Change(t) {
   var c, s, p, li; if (notFree(t)) { if (dlg.open && dlg.querySelector("[data-cardform]")) cardAgain(); return true; }
-  if (t.dataset.ctx || t.id === "acTitle" || t.id === "noteBox" || t.id === "fileQ" || t.id === "cpJobQ") return true;
-  if (t.dataset.ac && state.addBox) { state.addBox[t.dataset.ac] = t.value; return true; }
+  if (kindChange(t)) return true;
+  if (t.dataset.ctx || t.id === "acTitle" || t.dataset.kq || t.id === "noteBox" || t.id === "fileQ" || t.id === "cpJobQ") return true;
+  if (t.dataset.ac && state.addBox) { boxPick(t.dataset.ac, t.value); return true; }
   if (t.id === "noteAttn") { noteDraft().attn = t.checked; return true; }
   if (t.id === "fileKind") { fileF().kind = t.value; document.getElementById("fileRows").innerHTML = fileRowsHtml(jobFiles(state.job)); return true; }
   if (t.id === "mineWho") { state.mineOf = t.value === state.who ? null : { by: state.who, p: t.value }; if (state.addBox && state.addBox.where === "mine") state.addBox.owner = t.value; renderMine(); t = document.getElementById("mineWho"); if (t) t.focus(); return true; }
@@ -1872,12 +2108,12 @@ function w4Change(t) {
   c = state.cv && dlg.open && dlg.querySelector("[data-cardform]") ? cardById(state.cv.id) : null; if (!c) return false;
   if (t.dataset.ns) { state.cv.ns = state.cv.ns || { due: "", who: state.who }; state.cv.ns[t.dataset.ns] = t.value; return true; }
   if (t.dataset.cf === "list") { save(); moveCard(c.id, t.value); cardAgain('[data-cf="list"]'); return true; }
-  if (t.dataset.cf === "owner") { save(); clog(c, "Owner changed from " + P(c.owner) + " to " + P(t.value)); c.owner = t.value; c.members = c.members.filter(function (z) { return z !== t.value; }); giveCard(c, t.value); cardAgain('[data-cf="owner"]'); return true; }
+  if (t.dataset.cf === "owner") { save(); clog(c, "Owner changed from " + P(c.owner) + " to " + P(t.value)); stepsFollow(c, function () { c.owner = t.value; }); c.members = c.members.filter(function (z) { return z !== t.value; }); giveCard(c, t.value); cardAgain('[data-cf="owner"]'); return true; }
   if (t.dataset.cf === "due") { if (t.value === c.due) return true; save(); setDue(c, t.value); cardAgain("#cpDue"); return true; }
   if (t.dataset.cpjob) { save(); p = cardJob(c, t.checked ? t.dataset.cpjob : ""); cardAgain('[data-cpjob="' + t.dataset.cpjob + '"]'); toast((c.job ? "Linked to " + J(c.job).short + "." : "Taken off the job.") + (p ? " " + p + " item" + (p === 1 ? " was" : "s were") + " unlinked, as they belong to the other job." : "")); return true; }
   if (t.dataset.cpmem) { p = t.dataset.cpmem; save(); if (t.checked) { c.members.push(p); giveCard(c, p); clog(c, P(p) + " added"); } else { c.members = c.members.filter(function (z) { return z !== p; }); giveCard(c); clog(c, P(p) + " taken off"); } cardAgain('[data-cpmem="' + p + '"]'); return true; }
-  if (t.dataset.sdue) { s = stepOf(t.dataset.sdue.split(":"), t.dataset.sid); if (!s) { cardAgain(); return true; } save(); clog(c, "Step \"" + s.t + "\": date changed from " + (dShort(s.due) || "none") + " to " + (dShort(t.value) || "none")); s.due = t.value; cardAgain('[data-sdue="' + t.dataset.sdue + '"]'); return true; }
-  if (t.dataset.swho) { s = stepOf(t.dataset.swho.split(":"), t.dataset.sid); if (!s) { cardAgain(); return true; } save(); clog(c, "Step \"" + s.t + "\": person changed from " + P(s.who) + " to " + P(t.value)); s.who = t.value; giveStep(s); cardAgain('[data-swho="' + t.dataset.swho + '"]'); return true; }
+  if (t.dataset.sdue) { s = stepOf(t.dataset.sdue.split(":"), t.dataset.sid); if (!s) { cardAgain(); return true; } save(); if (s.k) s.ed = true; clog(c, "Step \"" + s.t + "\": date changed from " + (dShort(s.due) || "none") + " to " + (dShort(t.value) || "none")); s.due = t.value; cardAgain('[data-sdue="' + t.dataset.sdue + '"]'); return true; }
+  if (t.dataset.swho) { s = stepOf(t.dataset.swho.split(":"), t.dataset.sid); if (!s) { cardAgain(); return true; } save(); if (s.k) s.ed = true; clog(c, "Step \"" + s.t + "\": person changed from " + P(s.who) + " to " + P(t.value)); s.who = t.value; giveStep(s); cardAgain('[data-swho="' + t.dataset.swho + '"]'); return true; }
   return false;
 }
 document.addEventListener("click", function (e) {
@@ -1895,10 +2131,11 @@ document.addEventListener("keydown", function (e) {
   var t = e.target, stop = function () { e.preventDefault(); e.stopPropagation(); };
   if (e.isComposing) return;
   if (t && t.id === "acTitle") { if (e.key === "Enter") { stop(); boxAdd(e.shiftKey); } else if (e.key === "Escape") { stop(); closeBox(); } return; }
+  if (t && t.dataset && t.dataset.kq && (e.key === "Enter" || (e.key === "Escape" && t.closest("#acKind")))) { stop(); var kb = t.parentNode.querySelector("[data-kws]:not([hidden])"); if (e.key === "Escape") kb = document.querySelector("[data-ackopen]"); if (kb && (t.value.trim() || e.key === "Escape")) kb.click(); return; }
   if (e.key === "Escape" && state.addBox && state.addBox.where === "warn" && dlg.open) { stop(); closeBox(); return; }
   if (e.key === "Escape" && state.laneMenu) { stop(); var k = state.laneMenu; state.laneMenu = ""; renderAll(); return; }
   if (e.key === "Escape" && dlg.open && state.cv && state.cv.pop && dlg.querySelector("[data-cardform]")) { stop(); var p = state.cv.pop; state.cv.pop = ""; cardAgain('[data-cpop="' + p + '"]'); return; }
-  if (e.key === "Enter" && !e.shiftKey && t && t.dataset && t.dataset.ctx && /^(title|asked|newstep|s:)/.test(t.dataset.ctx)) { stop(); var b = dlg.querySelector('[data-ctxsave="' + t.dataset.ctx + '"]'); if (b) b.click(); }
+  if (e.key === "Enter" && !e.shiftKey && t && t.dataset && t.dataset.ctx && /^(title|asked|newstep|s:|ch:)/.test(t.dataset.ctx)) { stop(); var b = dlg.querySelector('[data-ctxsave="' + t.dataset.ctx + '"]'); if (b) b.click(); }
 }, true);
 /* a card is dropped above or below the card under the pointer, and stays there; a folded list takes a drop too */
 function dropSpot(e) {
@@ -2715,10 +2952,12 @@ function err(msg) { var e = document.getElementById("formErr"); if (e) { e.textC
 function needNum(v, k, label, neg) { var n = num(v[k]); return n === null ? label + " must be a number, such as 1200.50." : n < 0 && !neg ? label + " cannot be below 0." : null; }
 /* each step can belong to one item and one action, so a shared card ticks the right step, and undoing the action unticks it.
    A step is linked only by a person or by the item's own routines, never by its wording. */
-var STEP_TEXT = { yes: "Client says yes in writing", book: "Book in writing", quote: "Get quotes" };
+var STEP_TEXT = { yes: "Client says yes in writing", book: "Book in writing", quote: "Get quotes" }, ITEM_TEXT = { quote: ["Get quotes", "Check the quote and the cost"], price: ["Set the client price"] };
 function tickOrAdd(c, re, text, itemId, act) {
   if (!c) return; var l = itemById(itemId);
-  var s = c.steps.filter(function (x) { return x.item === itemId && x.act === act; })[0];
+  var s = c.steps.filter(function (x) { return x.item === itemId && x.act === act; })[0] || (l && kindTakes(c, l, act));
+  /* a quote came in on a card with the steps of a kind: only the step that gets quotes is ticked. A kind without one: nothing */
+  if (!s && act === "quote" && guided(c)) { var d = kindSteps(kindOf(c)).filter(function (x) { return x.does === act; })[0]; if (!d) return; s = c.steps.filter(function (x) { return x.k === d.id && !x.item && !stepOff(x); })[0]; if (s) { s.item = itemId; s.act = act; } }
   if (s) { if (!s.done) { s.orig = s.orig || s.t; s.t = s.orig + " (" + text + ")"; s.done = true; stampStep(s); clog(c, "Step ticked: " + s.orig); } }
   else c.steps.push({ t: (STEP_TEXT[act] || text) + (l ? ", " + l.n : "") + " (" + text + ")", orig: (STEP_TEXT[act] || text) + (l ? ", " + l.n : ""), done: true, who: state.who, due: TODAY(), item: itemId, act: act, doneAt: TODAY(), doneBy: state.who });
 }
@@ -2775,7 +3014,7 @@ function restoreItem(l) {
 }
 function makeCard(o) {
   var c = { id: nid("n"), job: o.job === undefined ? state.job : o.job, list: o.list, title: o.title, owner: o.owner || state.who, due: o.due || "", asked: o.asked || "", desc: o.desc || "", steps: o.steps || [], members: [], files: [], starter: !!o.starter, prev: "", comments: [], log: [], given: {}, done: null, warn: o.warn || "" };
-  giveCard(c, c.owner); c.steps.forEach(giveStep); clog(c, "Card added to " + c.list); if (c.list === DONE) c.done = { at: TODAY(), by: state.who, from: LR("do") };
+  giveCard(c, c.owner); c.steps.forEach(giveStep); var kr = o.asIs ? null : kindRec(kindOf(c)); if (kr && !kr.off) kindIn(c, kr.n); /* a kind that is switched off brings nothing */ clog(c, "Card added to " + c.list); if (c.list === DONE) c.done = { at: TODAY(), by: state.who, from: LR("do") };
   D.cards.push(c); return c;
 }
 /* the starter steps of an item's task: the day counts sit in the job standard in the data */
@@ -2790,7 +3029,7 @@ function itemSteps(l, owner, lead, withPrice) {
 function makeCardsFor(ids) {
   ids.forEach(function (id) {
     var l = itemById(id); if (!l) return; var lead = J(l.job).lead;
-    var c = makeCard({ job: l.job, list: LR("do"), title: D.template.itemKind + ": " + l.n + " | " + dShort(l.needBy || jS(J(l.job))), due: l.needBy || jS(J(l.job)), owner: lead, asked: l.yes ? l.yes.how : "From the quotes table", starter: true, steps: itemSteps(l, lead, lead, false) });
+    var c = makeCard({ job: l.job, list: LR("do"), title: autoKind("item") + ": " + l.n + " | " + dShort(l.needBy || jS(J(l.job))), due: l.needBy || jS(J(l.job)), owner: lead, asked: l.yes ? l.yes.how : "From the quotes table", starter: true, steps: itemSteps(l, lead, lead, false) });
     l.card = c.id; hist(l, "Card made on the Ops board");
   });
 }
@@ -2838,7 +3077,7 @@ function initVals(l, job) {
     est: l ? !!l.est : false, recheck: l ? l.recheck || "" : "", needBy: l ? l.needBy || "" : jS(J(job)), orderBy: l ? l.orderBy || "" : "",
     proofSent: l ? l.proofSent || "" : "", proofOk: l ? l.proofOk || "" : "",
     own: l ? !!l.own : false, nc: l ? !!l.nc : false, from: l ? !!l.from : false, sec: l ? l.sec || "" : "", cat: l ? l.cat || "" : "", desc: l ? l.desc || "" : "", times: l && typeof l.times === "number" ? String(l.times) : "", tw: l ? l.tw || "" : "", pp: l ? !!l.pp : false, prov: l ? l.prov || "" : "", follow: l ? !!l.follow : false, ck: "", of: "", task: "",
-    unlock: "", swapwhy: "", paper: "", kind: D.template.itemKind, asked: "", owner: J(job).lead };
+    unlock: "", swapwhy: "", paper: "", kind: autoKind("item"), asked: "", owner: J(job).lead };
 }
 function itemDlg(id, opts) {
   if (id !== "new" && cnGo(id)) return;
@@ -3074,7 +3313,7 @@ function saveItem() {
     D.items.splice(firstDropped ? D.items.indexOf(firstDropped) : D.items.length, 0, l);
     /* the Task pick: no task yet, a new task, or an open task */
     if (v.task === "new" && !v.own) { var c = makeCard({ job: job, list: LR("do"), title: v.kind + ": " + v.n + " | " + dShort(v.needBy || jS(J(job))), due: v.needBy || jS(J(job)), asked: v.asked, owner: v.owner, starter: true, steps: itemSteps(l, v.owner, J(job).lead, true) }); l.card = c.id; }
-    else if (v.task && cardById(v.task)) { l.card = v.task; var tc = cardById(v.task); if (!v.nc) tc.steps.push({ t: "Client says yes in writing, " + v.n, done: false, who: tc.owner, due: addDays(TODAY(), D.template.stepDays.yes), item: l.id, act: "yes" }); if (!l.own) tc.steps.push({ t: "Book in writing, " + v.n, done: false, who: tc.owner, due: addDays(TODAY(), D.template.stepDays.bookBeforeYes), item: l.id, act: "book" }); hist(l, "Linked to the task \"" + tc.title.split("|")[0].trim() + "\""); }
+    else if (v.task && cardById(v.task)) { l.card = v.task; var tc = cardById(v.task); if (!v.nc && !kindTakes(tc, l, "yes")) tc.steps.push({ t: "Client says yes in writing, " + v.n, done: false, who: tc.owner, due: addDays(TODAY(), D.template.stepDays.yes), item: l.id, act: "yes" }); if (!l.own && !kindTakes(tc, l, "book")) tc.steps.push({ t: "Book in writing, " + v.n, done: false, who: tc.owner, due: addDays(TODAY(), D.template.stepDays.bookBeforeYes), item: l.id, act: "book" }); hist(l, "Linked to the task \"" + tc.title.split("|")[0].trim() + "\""); }
   }
   if (l.n !== v.n) hist(l, "Renamed from \"" + l.n + "\"");
   var nq = v.qn === "" ? null : num(v.qn), ntm = v.times === "" ? null : num(v.times), oq = l.qty;
@@ -3445,7 +3684,7 @@ function saveRules() {
   Object.keys(RULE_PCT).concat(Object.keys(RULE_DAYS)).forEach(function (x) { st[x] = num(v[x]); });
   err(""); renderAll(); toast("Rules saved." + (st.gstRate !== oldGst ? " Quotes and invoices already saved keep " + oldGst + "%; new ones take " + st.gstRate + "%." : "")); return true;
 }
-var LISTS = [["groups", "Types of job", "The headings of the quotes table on every job, in this order."], ["categories", "Categories", "What an item or a supplier is. Each one sits under a type of job."], ["units", "Units", "What a quantity counts."], ["currencies", "Currencies", "Every currency box picks from this list."], ["kinds", "Kinds of work", "The first words of a task title."], ["eventKinds", "Kinds of event", "What kind of event a job is."], ["fileKinds", "Kinds of file", "What a file or a link is."]];
+var LISTS = [["groups", "Types of job", "The headings of the quotes table on every job, in this order."], ["categories", "Categories", "What an item or a supplier is. Each one sits under a type of job."], ["units", "Units", "What a quantity counts."], ["currencies", "Currencies", "Every currency box picks from this list."], ["kinds", "Kinds of work", "The first words of a task title, and the steps that a card of that kind gets."], ["eventKinds", "Kinds of event", "What kind of event a job is."], ["fileKinds", "Kinds of file", "What a file or a link is."]];
 /* fix run A */
 function paperLinesAll() { var out = []; Object.keys(D.clientMoney).forEach(function (k) { (D.clientMoney[k].signed || []).forEach(function (p) { out = out.concat(p.lines || []); }); }); return out; }
 function listPills(on) {
@@ -3489,7 +3728,7 @@ function listUses(k, n) {
   if (k === "categories") return Object.keys(D.suppliers).filter(function (x) { return D.suppliers[x].cats.indexOf(n) >= 0; }).length + D.items.filter(function (l) { return l.cat === n; }).length;
   if (k === "units") return sum(D.quotes, function (q) { return q.lines.filter(function (l) { return l.unit === n; }).length; }) + allQuotes().filter(function (o) { return o.q.unit === n; }).length + D.items.filter(function (l) { return l.unit === n; }).length + paperLinesAll().filter(function (x) { return x.unit === n; }).length;
   if (k === "currencies") return (D.settings.homeCur === n ? 1 : 0) + D.quotes.filter(function (q) { return q.cur === n; }).length + allQuotes().filter(function (o) { return o.q.cur === n; }).length + Object.keys(D.jobs).filter(function (x) { return D.jobs[x].cur === n; }).length + Object.keys(D.suppliers).filter(function (x) { return D.suppliers[x].cur === n; }).length + D.supInv.filter(function (v) { return v.cur === n; }).length + sum(Object.keys(D.clientMoney), function (x) { return D.clientMoney[x].invoices.filter(function (v) { return v.cur === n; }).length; });
-  if (k === "kinds") return D.cards.filter(function (c) { return c.title.indexOf(n + ":") === 0; }).length + (D.template.itemKind === n ? 1 : 0) + (D.template.starters || []).filter(function (x) { return x.kind === n; }).length;
+  if (k === "kinds") return D.cards.filter(function (c) { return c.title.indexOf(n + ":") === 0; }).length + (D.template.itemKind === n ? 1 : 0) + ((kindRec(n) || {}).auto ? 1 : 0) + (D.template.starters || []).filter(function (x) { return x.kind === n; }).length;
   if (k === "fileKinds") return allFiles().filter(function (f) { return f.kind === n; }).length;
   return Object.keys(D.jobs).filter(function (x) { return D.jobs[x].kind === n; }).length;
 }
@@ -3498,13 +3737,70 @@ function listRename(k, a, b) {
   if (k === "categories") { Object.keys(D.suppliers).forEach(function (x) { var c = D.suppliers[x].cats, i = c.indexOf(a); if (i >= 0) c[i] = b; }); D.items.forEach(function (l) { if (l.cat === a) l.cat = b; }); }
   if (k === "units") { D.quotes.forEach(function (q) { q.lines.forEach(function (l) { if (l.unit === a) l.unit = b; }); }); allQuotes().forEach(function (o) { if (o.q.unit === a) o.q.unit = b; }); D.items.forEach(function (l) { if (l.unit === a) { l.unit = b; l.qty = qtyText(l); } }); paperLinesAll().forEach(function (x) { if (x.unit === a) x.unit = b; }); }
   if (k === "currencies") { if (D.settings.homeCur === a) D.settings.homeCur = b; D.quotes.forEach(function (q) { if (q.cur === a) q.cur = b; }); allQuotes().forEach(function (o) { if (o.q.cur === a) o.q.cur = b; }); Object.keys(D.jobs).forEach(function (x) { if (D.jobs[x].cur === a) D.jobs[x].cur = b; }); Object.keys(D.suppliers).forEach(function (x) { if (D.suppliers[x].cur === a) D.suppliers[x].cur = b; }); D.supInv.forEach(function (v) { if (v.cur === a) v.cur = b; }); Object.keys(D.clientMoney).forEach(function (x) { D.clientMoney[x].invoices.forEach(function (v) { if (v.cur === a) v.cur = b; }); }); }
-  if (k === "kinds") { D.cards.forEach(function (c) { if (c.title.indexOf(a + ":") === 0) c.title = b + c.title.slice(a.length); }); if (D.template.itemKind === a) D.template.itemKind = b; (D.template.starters || []).forEach(function (x) { if (x.kind === a) x.kind = b; }); }
+  if (k === "kinds") { var kr = kindRec(a); if (kr && kr.steps) kr.steps = kindIds(kr); D.cards.forEach(function (c) { if (c.title.indexOf(a + ":") === 0) c.title = b + c.title.slice(a.length); }); if (D.template.itemKind === a) D.template.itemKind = b; (D.template.starters || []).forEach(function (x) { if (x.kind === a) x.kind = b; }); }
   if (k === "fileKinds") allFiles().forEach(function (f) { if (f.kind === a) f.kind = b; });
   if (k === "eventKinds") Object.keys(D.jobs).forEach(function (x) { if (D.jobs[x].kind === a) D.jobs[x].kind = b; });
 }
+/* ---------- Settings, Lists, Kinds of work: 1 kind opened ----------
+   Every change is saved as it is made. A text box is not drawn again after a change, so a press on the next button is never lost. */
+var DUE_WORDS = [["", "No usual deadline"], ["first-", "days before the event starts"], ["last+", "days after the event ends"], ["won+", "days after the job is won"], ["first+", "days after the event starts"], ["last-", "days before the event ends"], ["won-", "days before the job is won"]];
+function dueKind(r) { return r ? r.from + (r.days < 0 || (!r.days && r.from === "first") ? "-" : "+") : ""; }
+function kindEdit(top, o) {
+  var due = dueKind(o.due), st = kindIds(o), f = function (k, lab, val, ph, more) { return '<label class="st-f' + (more || "") + '"><span class="k-lab">' + lab + '</span><input class="inp" data-kf="' + k + '" value="' + esc(val || "") + '" placeholder="' + ph + '"' + (k === "g" ? ' list="stHeads"' : "") + "></label>"; };
+  var heads = []; D.options.kinds.forEach(function (x) { if (x.g && heads.indexOf(x.g) < 0) heads.push(x.g); });
+  openDlg(top + '<div class="st-kind" data-kind="' + esc(o.n) + '"><button class="crumb" type="button" data-kback="1"><i class=i-left></i>Kinds of work</button><h3>' + esc(o.n) + '</h3>' +
+    '<div class="st-fs">' + f("w", "What it is", o.w, "Anything a designer makes and a client approves") + f("g", "Heading in the pick list", o.g, "Design and print") + f("words", "Words that suggest it", kindHints(o).join(", "), "banner, badge, backdrop") +
+    '<div class="st-f"><span class="k-lab">Usual deadline</span><span class="k-row st-due"><input class="inp" data-kf="days" inputmode="numeric" aria-label="Number of days" value="' + (o.due ? Math.abs(o.due.days || 0) : "") + '"' + (due ? "" : " hidden") + '><select class="sel" data-kf="from" aria-label="Usual deadline">' + optsHtml(DUE_WORDS.filter(function (d, i) { return i < 4 || d[0] === due; }), due) + "</select></span></div></div>" +
+    '<datalist id="stHeads">' + heads.map(function (h) { return '<option value="' + esc(h) + '">'; }).join("") + "</datalist>" +
+    '<div class="st-h"><b>Steps</b><span class="small">Cards already open do not change.</span></div>' +
+    (st.length ? '<div class="st-steps">' + st.map(function (s, i) {
+      var at = ' data-kid="' + esc(s.id) + '"', nm = esc(s.t || "step " + (i + 1));
+      return '<div class="st-row"><span class="small st-n">' + (i + 1) + '</span><input class="inp" data-ks="t"' + at + ' value="' + esc(s.t || "") + '" aria-label="Words of step ' + (i + 1) + '"><span class="w1-lacts">' +
+        icoBtn("arrow-up", 'data-kmv="' + esc(s.id) + ':-1"' + (i ? "" : " disabled"), "Move up", s.t) + icoBtn("arrow-down", 'data-kmv="' + esc(s.id) + ':1"' + (i < st.length - 1 ? "" : " disabled"), "Move down", s.t) + icoBtn("trash", 'data-kdel="' + esc(s.id) + '"', "Delete", s.t, "e-del") + '</span><div class="st-opts">' +
+        '<select class="sel" data-ks="r"' + at + ' aria-label="Who does it: ' + nm + '">' + optsHtml([["", "Owner"], ["lead", "Job's lead"], ["money", "Sees prices"]], s.r === "lead" || s.r === "money" ? s.r : "") + "</select>" +
+        '<select class="sel" data-ks="y"' + at + ' aria-label="Is it a yes: ' + nm + '">' + optsHtml([["", "Not a yes"], ["us", "Our yes"], ["client", "Client's yes"]], s.y || "") + "</select>" +
+        '<select class="sel" data-ks="act"' + at + ' aria-label="What it ticks on a linked item: ' + nm + '">' + optsHtml([["", "Ticks no item"], ["yes", "Ticks the client's yes"], ["book", "Ticks Booked"]], s.act || "") + "</select>" +
+        '<label class="tick small"><input type="checkbox" data-ks="again"' + at + (s.again ? " checked" : "") + ">Can repeat</label></div></div>";
+    }).join("") + "</div>" : '<div class="empty"><i class=i-steps></i><span>No steps yet. A card of this kind starts empty.</span></div>') +
+    '<div class="inrow w1-ladd"><input class="inp" id="kindNew" placeholder="Add a step" aria-label="New step"><button class="btn" type="button" data-kadd="1"><i class=i-plus></i>Add</button></div><div class="err" id="formErr"></div></div>');
+  dlg.classList.add("wide");
+}
+/* the part of the work of a step made or changed here, from what it is; before: the steps above it. A yes and a booking have their own part, any other goes with the step above */
+function stepPart(s, before) { var b = before.filter(function (x) { return x.p; }).pop(), p = b ? b.p : 1; s.p = s.y === "client" || s.act === "yes" ? 5 : s.y === "us" ? 4 : s.act === "book" ? 6 : p === 4 || p === 5 ? 6 : before.length && p < 3 ? 3 : p; return s; }
+function kindNowOpen() { return state.setTab === "lists" && state.setList === "kinds" && dlg.open && dlg.querySelector("[data-kind]") ? kindRec(dlg.querySelector("[data-kind]").dataset.kind) : null; }
+function kindAgain(sel) { renderAll(); dataDlg("lists"); var e = sel && dlg.querySelector(sel); if (e && !e.disabled) e.focus(); }
+function kindClick(t) {
+  var x, o, i, j, m;
+  if ((x = t.closest("[data-kopen]"))) { state.setKind = x.dataset.kopen; dataDlg("lists"); return true; }
+  if (t.closest("[data-kback]")) { state.setKind = ""; dataDlg("lists"); return true; }
+  if (!(o = kindNowOpen())) return false;
+  if (t.closest("[data-kadd]")) { m = document.getElementById("kindNew").value.trim(); if (!m) return err("Type the step first."), true; save(); o.steps = kindIds(o); o.steps.push(stepPart({ id: nid("ks"), t: m }, o.steps)); kindAgain("#kindNew"); return true; }
+  if ((x = t.closest("[data-kmv]") || t.closest("[data-kdel]"))) {
+    m = (x.dataset.kmv || x.dataset.kdel + ":").split(":"); var l = kindIds(o); i = l.map(function (s) { return s.id; }).indexOf(m[0]); if (i < 0) { kindAgain(); return true; }
+    if (x.dataset.kdel) { save(); l.splice(i, 1); o.steps = l; kindAgain(); toast("Step deleted."); return true; }
+    j = i + (+m[1]); if (j < 0 || j >= l.length) return true; save(); x = l[i]; l[i] = l[j]; l[j] = x; o.steps = l; kindAgain('[data-kmv="' + m[0] + ":" + m[1] + '"]'); return true;
+  }
+  return false;
+}
+function kindChange(t) {
+  var o = (t.dataset.kf || t.dataset.ks) && kindNowOpen(), k, v, s, n; if (!o) return false; if (!isAdmin()) return true; err("");
+  if ((k = t.dataset.kf)) {
+    if (k === "w" || k === "g") { v = t.value.trim(); if (v === (o[k] || "")) return true; save(); if (v) o[k] = v; else delete o[k]; }
+    else if (k === "words") { v = t.value.split(/[,;\n]/).map(function (w) { return w.trim(); }).filter(Boolean); if (v.join() === kindHints(o).join()) return true; save(); if (v.length) o.words = v; else delete o.words; }
+    else {
+      var d = dlg.querySelector('[data-kf="days"]'), f = dlg.querySelector('[data-kf="from"]').value; if (f && d.value.trim() === "") d.value = "7"; n = num(d.value); if (f && (n === null || n < 0 || n !== Math.floor(n))) { err("The number of days takes a whole number of 0 or more."); return true; }
+      save(); if (f) o.due = { from: f.slice(0, -1), days: f.slice(-1) === "-" && n ? -n : n }; else delete o.due; d.hidden = !f; if (!f) d.value = "";
+    }
+  } else {
+    var l = kindIds(o); s = l.filter(function (x) { return x.id === t.dataset.kid; })[0]; if (!s) { kindAgain(); return true; } k = t.dataset.ks; v = k === "again" ? t.checked : t.value.trim();
+    if (k === "t" && !v) { t.value = s.t || ""; err("A step needs words. Press the bin to delete it."); return true; } if (v === (s[k] || (k === "again" ? false : ""))) return true;
+    save(); if (v) s[k] = v; else delete s[k]; if (k === "y" || k === "act") stepPart(s, l.slice(0, l.indexOf(s))); o.steps = l;
+  }
+  renderAll(); return true;
+}
 function personHolds(p) {
   var jobs = Object.keys(D.jobs).filter(function (k) { return D.jobs[k].lead === p; }), cards = D.cards.filter(function (c) { return c.owner === p && c.list !== ARCH && !isDone(c); });
-  var steps = 0, member = 0; D.cards.forEach(function (c) { if (c.list === ARCH || isDone(c)) return; if (c.members.indexOf(p) >= 0) member++; c.steps.forEach(function (s) { if (s.who === p && !s.done) steps++; }); });
+  var steps = 0, member = 0; D.cards.forEach(function (c) { if (c.list === ARCH || isDone(c)) return; if (c.members.indexOf(p) >= 0) member++; c.steps.forEach(function (s) { if (s.who === p && !stepOff(s)) steps++; }); });
   return { jobs: jobs, cards: cards, steps: steps, member: member };
 }
 function admins() { return activePeople().filter(function (p) { return D.people[p].role === "admin"; }); }
@@ -3525,13 +3821,14 @@ function dataDlg(tab) {
   }
   if (tab === "lists") {
     if (state.setList === "clients") { clientsList(top); return; }
+    if (state.setList === "kinds" && state.setKind) { var kr = kindRec(state.setKind); if (kr) { kindEdit(top, kr); return; } state.setKind = ""; }
     var lk = state.setList || "categories", L0 = LISTS.filter(function (x) { return x[0] === lk; })[0], arr = D.options[lk];
     openDlg(top + listPills(lk) +
       '<div class="small e-say">' + L0[2] + itip("Each change here is saved as you make it. A name switched off stays on old records and leaves the pickers. A name in use cannot be deleted.") + "</div>" +
       '<div class="e-list">' + arr.map(function (o, i) {
         var n = listUses(lk, o.n), home = lk === "currencies" && o.n === st.homeCur;
         return '<div class="w1-lrow e-lr' + (o.off ? " off" : "") + '"><span class="w1-ln1"><b>' + esc(o.n) + "</b>" + (o.off ? '<span class="badge badge-muted">Switched off</span>' : "") + (home ? '<span class="badge badge-muted">Home currency</span>' : "") + '</span><span class="small e-lu">' + (n ? "Used " + n + " time" + (n === 1 ? "" : "s") : "Not used") + "</span>" +
-          '<span class="w1-lacts">' + (lk === "categories" ? '<select class="sel x-gsel' + (catType(o.n) ? "" : " miss") + '" data-catg="' + i + '" aria-label="' + esc(o.n) + ' sits under">' + optsHtml([["", "Pick a type of job"]].concat(D.options.groups.map(function (g) { return [g.n, g.n]; })), catType(o.n)) + "</select>" + '<button class="btn btn-sm e-pf" type="button" data-listproofs="' + i + '" aria-pressed="' + !!o.proofs + '" aria-label="' + esc(o.n) + ' has proofs" title="Items in this category show Proof sent and Proof approved">' + (o.proofs ? "<i class=i-check></i>Has proofs" : "No proofs") + "</button>" : "") +
+          '<span class="w1-lacts">' + (lk === "categories" ? '<select class="sel x-gsel' + (catType(o.n) ? "" : " miss") + '" data-catg="' + i + '" aria-label="' + esc(o.n) + ' sits under">' + optsHtml([["", "Pick a type of job"]].concat(D.options.groups.map(function (g) { return [g.n, g.n]; })), catType(o.n)) + "</select>" + '<button class="btn btn-sm e-pf" type="button" data-listproofs="' + i + '" aria-pressed="' + !!o.proofs + '" aria-label="' + esc(o.n) + ' has proofs" title="Items in this category show Proof sent and Proof approved">' + (o.proofs ? "<i class=i-check></i>Has proofs" : "No proofs") + "</button>" : "") + (lk === "kinds" ? '<button class="btn btn-sm st-open" type="button" data-kopen="' + esc(o.n) + '" aria-label="Open ' + esc(o.n) + '">' + ((o.steps || []).length ? stepsWord(o.steps.length) : "No steps") + "</button>" : "") +
           icoBtn("arrow-up", 'data-listmv="' + i + ':-1"' + (i ? "" : " disabled"), "Move up", o.n) + icoBtn("arrow-down", 'data-listmv="' + i + ':1"' + (i < arr.length - 1 ? "" : " disabled"), "Move down", o.n) + icoBtn("edit", 'data-listren="' + i + '"', "Rename", o.n) +
           icoBtn(o.off ? "eye" : "off", 'data-listoff="' + i + '"' + (home ? " disabled" : ""), o.off ? "Switch on" : "Switch off", o.n) + icoBtn("trash", 'data-listdel="' + i + '"' + (n ? " disabled" : ""), n ? "In use, so it can only be switched off" : "Delete", o.n, "e-del") + "</span></div>";
       }).join("") + "</div>" +
@@ -3695,7 +3992,8 @@ function w1Click(e, t) {
     return true;
   }
   if (t.closest("[data-datasave]")) { if (saveRules()) dataDlg("rules"); return true; }
-  if ((x = t.closest("[data-setlist]"))) { state.setList = x.dataset.setlist; dataDlg("lists"); var sl = dlg.querySelector('[data-setlist="' + state.setList + '"]'); if (sl) sl.focus(); return true; }
+  if (kindClick(t)) return true;
+  if ((x = t.closest("[data-setlist]"))) { state.setKind = ""; state.setList = x.dataset.setlist; dataDlg("lists"); var sl = dlg.querySelector('[data-setlist="' + state.setList + '"]'); if (sl) sl.focus(); return true; }
   if (clientClick(t)) return true;
   var lk0 = state.setList || "categories", arr = D.options ? D.options[lk0] : [];
   if (t.closest("[data-listadd]")) {
@@ -3818,6 +4116,8 @@ function lateChecks(k) { var t = TODAY(); return liveChecks(J(k)).filter(functio
 function checksDoneCount(k) { return liveChecks(J(k)).filter(function (c) { return checkDone(k, c); }).length; }
 function cardTitle(c) { return c.title; }
 /* a standard date that falls on or before the day the job was won is left blank, so a job is never late the moment it is saved */
+/* a starter card has the usual deadline of its kind, unless it has a rule of its own */
+function startRule(s) { return s.rule || (kindRec(s.kind) || {}).due || null; }
 function stdDue(j, rule) { var x = ruleDue(j, rule); return x && j.won && x <= j.won ? "" : x; }
 function ruleWords(r) { if (!r) return "no standard date"; var n = Math.abs(r.days || 0), w = { won: "the day won", first: "the first event day", last: "the last event day" }[r.from]; return n === 0 ? w : n + " day" + (n === 1 ? "" : "s") + (r.days < 0 ? " before " : " after ") + w; }
 function jlog(j, text) { (j.log = j.log || []).push({ at: nowStamp(), who: P(state.who), t: text }); }
@@ -4137,7 +4437,7 @@ function renderJobForm(focus) {
     '<div class="w1-part">Note</div><div class="g" style="--c:4">' + I("note", "Shown at the top of the job", { cls: "w3" }) + '' + (v.training ? '<div class="field tickf"><label class="tick"><input type="checkbox" id="jf_training" checked> Sample job</label></div>' : "") + "</div>";
   if (isNew) {
     var sts = D.template.starters || [];
-    html += '<div class="w1-part">Starter cards' + itip("Made when you press Save. Untick any this job does not need.") + '</div>' + (sts.length ? '<div class="a-starts">' + sts.map(function (s) { return '<label class="tick small"><input type="checkbox" data-jstart="' + s.id + '"' + (v.starters.indexOf(s.id) >= 0 ? " checked" : "") + "><span>" + esc(s.kind + ": " + s.t) + '</span><span class="small">' + esc(LR(s.list)) + '</span><span class="small">' + esc(ruleWords(s.rule)) + "</span></label>"; }).join("") + "</div>" : '<div class="small">The standard has no starter cards.</div>') +
+    html += '<div class="w1-part">Starter cards' + itip("Made when you press Save. Untick any this job does not need.") + '</div>' + (sts.length ? '<div class="a-starts">' + sts.map(function (s) { return '<label class="tick small"><input type="checkbox" data-jstart="' + s.id + '"' + (v.starters.indexOf(s.id) >= 0 ? " checked" : "") + "><span>" + esc(s.kind + ": " + s.t) + '</span><span class="small">' + esc(LR(s.list)) + '</span><span class="small">' + esc(ruleWords(startRule(s))) + "</span></label>"; }).join("") + "</div>" : '<div class="small">The standard has no starter cards.</div>') +
       '<div class="w1-part mny">Signed quotation' + itip("You can leave this blank. The lines go in on the next screen.") + '</div><div class="g mny" style="--c:4">' + I("qno", "Quotation number", { ph: "As printed on the paper" }) + I("qdate", "Signed on", { type: "date" }) + '<div class="field w2"><label for="jf_qfile">Signed file</label><input class="inp" id="jf_qfile" type="file" style="padding-top:5px">' + (v.qfile ? '<span class="hint">Now: ' + esc(baseName(v.qfile)) + "</span>" : "") + "</div></div>";
   }
   html += '<div class="err" id="formErr"></div><div class="form-foot sticky-foot"><button class="btn" type="button" data-close="1">Cancel</button><button class="btn btn-primary" type="button" data-jobsave="1">' + (isNew && canMoney() ? "Save and add the quotation" : "Save") + "</button></div></div>";
@@ -4171,7 +4471,7 @@ function saveJob() {
   save();
   var client = v.client;
   if (client === "@new") { var same = Object.keys(D.clients).filter(function (c) { return D.clients[c].name.toLowerCase() === v.newClient.toLowerCase(); })[0]; client = same || nid("cl"); if (!same) D.clients[client] = { name: v.newClient, note: "" }; }
-  var key = k || nid("j"), dates = d.dates.map(function (r) { return { id: r.id || nid("dr"), start: r.start, end: r.end || r.start, city: r.city, venue: r.venue }; });
+  var key = k || nid("j"), dates = d.dates.map(function (r) { return Object.assign({}, r, { id: r.id || nid("dr"), end: r.end || r.start }); });
   if (isNew) {
     D.jobs[key] = { real: true, stage: 0, stageLog: [], log: [], seen: {}, archived: false, closed: null, dates: [], terms: [], stages: [], checks: [] }; D.clientMoney[key] = { signed: [], invoices: [] }; D.warnings[key] = []; D.files[key] = []; D.notes[key] = [];
     w4Fill();
@@ -4181,7 +4481,7 @@ function saveJob() {
   if (isNew) {
     o.stages = D.template.stages.map(function (s) { var due = stdDue(o, s.rule); if (s.rule && !due) blank++; return { t: s.t, due: due }; });
     o.checks = D.template.checks.map(function (c) { var due = stdDue(o, c.rule); if (c.rule && !due) blank++; return { t: c.t, due: due, done: false, date: "", who: "", note: "", role: c.role || "", auto: c.role === "booked" || c.role === "deposit" || c.role === "paid", stage: c.stage === undefined ? null : c.stage, off: null, added: false }; });
-    (D.template.starters || []).forEach(function (s) { if (v.starters.indexOf(s.id) < 0) return; var due = ruleDue(o, s.rule); makeCard({ job: key, list: LR(s.list) || LR("do"), title: s.kind + ": " + v.short + " " + s.t + " | " + (due ? dShort(due) : "no date"), due: due, owner: v.lead, asked: "The job standard: a starter card" }); });
+    (D.template.starters || []).forEach(function (s) { if (v.starters.indexOf(s.id) < 0) return; var due = stdDue(o, startRule(s)); makeCard({ job: key, list: LR(s.list) || LR("do"), title: s.kind + ": " + v.short + " " + s.t + " | " + (due ? dShort(due) : "no date"), due: due, owner: v.lead, asked: "The job standard: a starter card" }); });
     jlog(o, "Job added");
   } else {
     var moved = old.won !== o.won || jS(old) !== jS(o) || jE(old) !== jE(o);
@@ -4214,7 +4514,7 @@ function readDatesDraft() { var d = datesDraft; if (!d || !dlg.querySelector("[d
 function saveDates() {
   readDatesDraft(); var d = datesDraft, j = J(d.k), de = dateRowsErr(d.dates); if (de) return err(de);
   save(); var n = 0;
-  var oldWhen = jWhen(j); j.dates = d.dates.map(function (r) { return { id: r.id || nid("dr"), start: r.start, end: r.end || r.start, city: r.city, venue: r.venue }; });
+  var oldWhen = jWhen(j); j.dates = d.dates.map(function (r) { return Object.assign({}, r, { id: r.id || nid("dr"), end: r.end || r.start }); });
   if (jWhen(j) !== oldWhen) { jlog(j, "Event dates changed from " + oldWhen + " to " + jWhen(j)); n++; }
   j.stages.forEach(function (s, i) { if ((s.due || "") !== (d.stages[i] || "")) { jlog(j, "Stage \"" + s.t + "\": date changed from " + (dShort(s.due) || "none") + " to " + (dShort(d.stages[i]) || "none")); s.due = d.stages[i] || ""; n++; } });
   j.checks.forEach(function (c, i) { if ((c.due || "") !== (d.checks[i] || "")) { jlog(j, "Check \"" + c.t + "\": due date changed from " + (dShort(c.due) || "none") + " to " + (dShort(d.checks[i]) || "none")); c.due = d.checks[i] || ""; n++; } });
@@ -4933,7 +5233,7 @@ function tab1Html(l, d) {
       (v.ck ? FS("of", "Which signed line", v.of, [["", "Pick the signed line"]].concat(signedLines(job).map(function (x) { return [x.id, x.n]; }))) : '<div class="field"><span class="w2-lab">Where it starts</span><div class="outv">Waiting for the client\'s yes</div></div>') +
       FS("task", "Task", v.task, [["", "No task yet"], ["new", "Make a new task"]].concat(D.cards.filter(function (c) { return c.job === job && c.list !== ARCH && !isDone(c); }).map(function (c) { return [c.id, "Open task: " + c.title.split("|")[0].trim()]; }))) +
       FI("asked", l || v.nc ? "Asked by" : "Asked by *", v.asked, { ph: "Name, email, date" }) +
-      (v.task === "new" ? FS("kind", "Kind of work (for the task)", v.kind, optOn("kinds", v.kind).map(function (k) { return [k, k]; })) + FS("owner", "Owner of its task", v.owner, peopleList()) : "") + "</div>";
+      (v.task === "new" ? FS("kind", "Kind of work (for the task)", v.kind, (optOn("kinds", v.kind).indexOf(v.kind) < 0 ? [v.kind] : []).concat(optOn("kinds", v.kind)).map(function (k) { return [k, k]; })) + FS("owner", "Owner of its task", v.owner, peopleList()) : "") + "</div>";
     if (v.ck === "remove") h += '<div class="w1-ask">This adds a minus line for the whole signed line. Nothing else is needed: press Add the item.</div>';
     if (v.ck === "swap") h += '<div class="w1-ask">This adds 2 lines: a minus line for the signed line, and this item in its place. Both wait for the client\'s yes.</div>';
     if (v.ck === "more") h += '<div class="w1-ask">Type only the difference: 20 for 20 more, -20 for 20 fewer. Keep the same unit price.</div>';
@@ -5359,7 +5659,7 @@ document.addEventListener("change", function (e) {
   if (itemDraft && (t.dataset.qk || t.dataset.sk) && dlg.contains(t)) { liveCalc(""); return; }
   if (t.dataset.slink) {
     var sl0 = t.dataset.slink.split(":"), stl = stepOf(sl0, t.dataset.sid); if (!stl) { reCard(sl0[0]); return; } save();
-    if (t.value) { var pv0 = t.value.split(":"); stl.item = pv0[0]; stl.act = pv0[1]; } else { delete stl.item; delete stl.act; }
+    if (t.value) { var pv0 = t.value.split(":"); stl.item = pv0[0]; stl.act = pv0[1]; } else stepNoItem(stl);
     reCard(sl0[0]); toast(t.value ? "Step linked: ticking it now moves the item." : "Step unlinked: ticking it changes no item.", true); return;
   }
   if (t.dataset.edit && t.value.trim() !== "" && (num(t.value) === null || num(t.value) < 0)) { toast((t.dataset.edit === "price" ? "Client price" : "Our cost") + " must be a number of 0 or more, such as 1200.50. Nothing changed.", true); renderJob(); return; }
