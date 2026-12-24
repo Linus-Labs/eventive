@@ -218,6 +218,8 @@ var LIVE = (function () {
     var fix = function (kind, id, a) { (a || []).forEach(function (f) { var n = f && upIds[f.path], w = n && W.get(K(kind, id || f.id)); if (!n || a.some(function (x) { return x.id === n; })) return; if (id ? w && (w.s.files || "").indexOf(JSON.stringify(f.id)) >= 0 : w) return; f.id = n; delete upIds[f.path]; }); };
     D.cards.forEach(function (c) { fix("cards", c.id, c.files); }); Object.keys(D.files).forEach(function (k) { fix("files", "", D.files[k]); });
   }
+  /* what this person changed on this page, with the time. Work that an earlier page left on the device may come back after that, and the newest has to count. touched: the time of the last one */
+  var done1 = [], touched = 0;
   function scan(quiet) {
     if (!started) return false; fileIds(); newSteps(); tellChecks();
     var seen = new Set(), any = false, moved = new Map(); places().forEach(function (m) { moved.set(K(m[0].kind, m[0].id), m[1]); });
@@ -234,6 +236,7 @@ var LIVE = (function () {
           if (hit) ch = { key: key, kind: r.kind, id: r.id, job: r.job, o: o, n: n, keys: ks, all: s };
           if (moved.has(key)) { ch = ch || { key: key, kind: r.kind, id: r.id, job: r.job, o: {}, n: {}, keys: {} }; ch.oo = O.get(key); ch.no = moved.get(key); O.set(key, ch.no); }
         }
+        if (ch && (!quiet || quiet === "undo")) { touched = Date.now(); done1.push({ key: key, at: touched, o: w ? w.s : {}, n: s, moved: ch.no !== undefined }); if (done1.length > 2000) done1.shift(); }
         if (ch) { any = true; W.set(key, { kind: r.kind, id: r.id, job: r.job, s: s }); if (!quiet) note(ch); }
       });
     });
@@ -356,7 +359,7 @@ var LIVE = (function () {
   /* true when it is on the device */
   function keep(thin) {
     if (!started || !uid) return line2;
-    var x = { tab: tabId, uid: uid, money: !!who.money, recs: unsent(thin), drafts: drafts() }; if (aside.length) x.typed = aside; var t = JSON.stringify(x), any = x.recs.length || x.drafts || x.typed; if (t === lastKept) return line2; lastKept = t; x = JSON.parse(t);
+    var x = { tab: tabId, uid: uid, at: touched, money: !!who.money, recs: unsent(thin), drafts: drafts() }; if (aside.length) x.typed = aside; var t = JSON.stringify(x), any = x.recs.length || x.drafts || x.typed; if (t === lastKept) return line2; lastKept = t; x = JSON.parse(t);
     line2 = line2.then(function () { return onDisk("readwrite", function (st) { return any ? st.put(x) : st.delete(x.tab); }); }).then(function () { diskIs(true); return true; }, function () { if (lastKept === t) lastKept = ""; if (any) diskIs(false); return false; }); return line2;
   }
   /* the device cannot keep anything: that is said once, and the mark at the top says it for as long as it is so */
@@ -389,7 +392,7 @@ var LIVE = (function () {
   function sift(y) {
     var bad = { tab: y.tab, uid: y.uid, money: y.money }, no = false, part = function (a, f, put) { if (a === undefined || a === null) return []; if (!Array.isArray(a)) { no = true; put(a); return []; } var b = a.filter(function (x) { return !f(x); }); if (b.length) { no = true; put(b); } return a.filter(f); };
     var words = function (o) { return isObj(o) && Object.keys(o).every(function (k) { return typeof o[k] === "string"; }); }, d = y.drafts, dd = {}, bd = {};
-    var g = { tab: y.tab, uid: y.uid, money: y.money, recs: part(y.recs, function (r) { return isObj(r) && RANK.indexOf(r.kind) >= 0 && typeof r.id === "string" && Array.isArray(r.tr) && r.tr.every(function (a) { return isObj(a) && isObj(a.set) && isObj(a.was); }) && (r.del === true || (isObj(r.want) && isObj(r.base))); }, function (b) { bad.recs = b; }),
+    var g = { tab: y.tab, uid: y.uid, at: y.at, money: y.money, recs: part(y.recs, function (r) { return isObj(r) && RANK.indexOf(r.kind) >= 0 && typeof r.id === "string" && Array.isArray(r.tr) && r.tr.every(function (a) { return isObj(a) && isObj(a.set) && isObj(a.was); }) && (r.del === true || (isObj(r.want) && isObj(r.base))); }, function (b) { bad.recs = b; }),
       typed: part(y.typed, function (x) { return isObj(x) && typeof x.v === "string"; }, function (b) { bad.typed = b; }) };
     if (d !== undefined && d !== null && !isObj(d)) { no = true; bad.drafts = d; } else if (d) {
       dd.cv = part(d.cv, function (c) { return isObj(c) && typeof c.id === "string" && words(c.txt); }, function (b) { bd.cv = b; });
@@ -406,7 +409,7 @@ var LIVE = (function () {
   /* Puts kept work on top of what is here now, each field against what it stood on when it was made. What has changed since, in the database or by another page of
      this person, is put together part by part, and what cannot be is said. */
   function bring(y) {
-    scan(); var kinds = {}, n = 0, lost = [], lone = [], odd = [], decs = [];
+    scan(); touched = Math.max(touched, y.at || 0); var kinds = {}, n = 0, lost = [], lone = [], odd = [], decs = [], again = []; /* again: what I did once more on this page, later */
     /* shut: this was typed while client prices could be seen, and now they cannot. What holds an amount is not brought back; its words are shown without the amount */
     var shut = !who.money && y.money !== false, hid = function (s) { return shut ? maskAmt(s, "(hidden)") : String(s); }, amt = function (v, k) { return shut && (typeof v === "string" ? maskAmt(v, "") !== v : typeof v === "number" ? k === "amt" || k === "rate" : !!v && typeof v === "object" && Object.keys(v).some(function (z) { return amt(v[z], z); })); };
     var one = function (r) {
@@ -428,14 +431,14 @@ var LIVE = (function () {
         /* deleted since. The number of the deletion is at least the next one; the database tells the right one when it is asked */
         if (!s) GONE.set(key, { ver: r.ver + 1, ord: r.ord0, job: r.job, h: r.h, s: over({ s: r.all }, { set: r.base }).s }); if (who.role === "freelancer") { offCard(key, nameOf(r.kind, d), r.base, r.want); return; } lost.push({ key: key, kind: r.kind, id: r.id, job: r.job, whole: r.all, label: nameOf(r.kind, d) }); return;
       }
-      late(); var cs = texts(r.kind, cur), all = r.all || cs, i0 = lost.length;
-      blend(r.kind, r.id, cur, over({ s: all }, { set: Object.assign({}, r.base, hit ? hit.set : {}) }).s, over({ s: all }, { set: r.want }).s, cs, shut ? "shut" : !!s && s.ver !== r.ver && !(hit && s.ver === hit.ver + 1), lost, decs);
+      late(); var cs = texts(r.kind, cur), all = r.all || cs, i0 = lost.length, newer = done1.filter(function (d) { return d.key === key && d.at > (y.at || 0); });
+      blend(r.kind, r.id, cur, over({ s: all }, { set: Object.assign({}, r.base, hit ? hit.set : {}) }).s, over({ s: all }, { set: r.want }).s, cs, shut ? "shut" : !!s && s.ver !== r.ver && !(hit && s.ver === hit.ver + 1), lost, decs, newer, again);
       if (shut) lost.splice(i0).forEach(function (x) { if (!amt(x.mine)) lost.push(x); });
-      var o0 = hit ? hit.ord : r.ord0, o1 = O.get(key); if (typeof r.ord === "number" && r.ord !== o0 && r.ord !== o1) { if (o1 === o0) O.set(key, r.ord); else lost.push({ key: key, kind: r.kind, id: r.id, path: ["~ord"], mine: r.ord, theirs: o1, label: nameOf(r.kind, cur) }); }
+      var o0 = hit ? hit.ord : r.ord0, o1 = O.get(key); if (typeof r.ord === "number" && r.ord !== o0 && r.ord !== o1) { var mv = newer.some(function (d) { return d.moved; }); if (o1 === o0 && !mv) O.set(key, r.ord); else (mv ? again : lost).push({ key: key, kind: r.kind, id: r.id, path: ["~ord"], mine: r.ord, theirs: o1, label: nameOf(r.kind, cur) }); }
     };
     /* 1 record that does not fit never holds up the others: it stays on the device */
     (y.recs || []).forEach(function (r) { try { one(r); } catch (e) { odd.push(r); if (window.console) console.warn("kept work: " + (e && e.message)); } });
-    if (y.recs && y.recs.length) { sort(kinds); tidy(); decided(decs, hid); scan(true); if (lost.length) say(lost); }
+    if (y.recs && y.recs.length) { sort(kinds); tidy(); decided(decs, hid); scan(true); if (lost.length) say(lost); if (again.length) say(again, false, true); }
     var f = y.drafts || {}, nd = state.noteD, free = !canCost();
     if (f.note) { if (amt(f.note.t)) lone.push(hid(f.note.t)); else if (!D.jobs[f.note.job] || free || (nd && nd.t && nd.job !== f.note.job)) lone.push(f.note.t); else if (nd && nd.t) nd.t += "\n" + f.note.t; else state.noteD = f.note; }
     if (f.add) { if (amt(f.add.title)) lone.push(hid(f.add.title)); else if (free || (state.addBox && state.addBox.title)) lone.push(f.add.title); else state.addBox = f.add; }
@@ -499,10 +502,10 @@ var LIVE = (function () {
   /* b is what mine stood on, m mine, t theirs: whole items in texts. moved: theirs is a newer version by someone else, or "shut": I no longer see client prices. Gives null, or m without my part of the decision */
   function clash(b, m, t, moved) {
     var B = decOf(b), M = decOf(m), T = decOf(t), mine = parts(B, M), blind = !who.money && moved && !B.yes && !!M.yes; /* a yes to a price this person cannot see: it may have moved */
-    if (!mine.length || !(moved === "shut" || blind || (parts(B, T).length && parts(M, T).some(function (k) { return k !== "now"; })))) return null;
+    if (!mine.length || !(moved === "shut" || blind || (moved === "own" && parts(M, T).some(function (k) { return k !== "now"; })) || (parts(B, T).length && parts(M, T).some(function (k) { return k !== "now"; })))) return null;
     var x = Object.assign({}, m), bo = byId(un(b.opts)), to = byId(un(t.opts)), mo = byId(un(m.opts)), l = (un(m.opts) || []).map(function (o) { var y = bo[o.id] || to[o.id]; return Object.assign({}, o, { price: y ? y.price : null }); });
     Object.keys(bo).forEach(function (id) { if (!mo[id]) l.push(bo[id]); }); if (l.length) x.opts = JSON.stringify(l); DEC.forEach(function (k) { if (own(b, k)) x[k] = b[k]; else delete x[k]; });
-    return { m: x, B: B, M: M, T: T, mine: mine, shut: moved === "shut", names: Object.assign({}, bo, mo), costs: byId((un(t.costs) || []).concat(un(m.costs) || [])) };
+    return { m: x, B: B, M: M, T: T, mine: mine, shut: moved === "shut", own: moved === "own", names: Object.assign({}, bo, mo), costs: byId((un(t.costs) || []).concat(un(m.costs) || [])) };
   }
   /* 1 part of a decision in words */
   var DW = { st: "Where it is", why: "Reason", yes: "Client's yes", approved: "Approved", booked: "Booking", unitPrice: "Price of 1", markup: "Mark-up", svc: "Service charge", pp: "Service charge on top", basis: "Price set by", priceAuto: "Price follows our cost until the yes", follow: "Price keeps following our cost", nc: "Not charged", optPick: "Option", pick: "Supplier", paper: "Signed paper", vo: "Variation order", voOut: "Variation order sent", prov: "Draws from", now: "Client price" };
@@ -523,14 +526,23 @@ var LIVE = (function () {
   /* after the records are put together: the steps and the status follow the decision that stays, and mine is shown so it can be recorded again. mask takes amounts out of old words */
   function decided(l, mask) {
     l.forEach(function (c) {
-      var it = find("items", c.id); if (!it) return; paperLine(c, it); if (!isYes(it)) { untick(it, "yes"); putBack(it); } if (!it.booked) untick(it, "book"); syncStatus(it); hist(it, "A change of the price, the yes or the booking was not kept: " + (c.shut ? "client prices are hidden from " + P(who.person) + " now" : "someone else had just changed the item"));
+      var it = find("items", c.id); if (!it) return; paperLine(c, it); if (!isYes(it)) { untick(it, "yes"); putBack(it); } if (!it.booked) untick(it, "book"); syncStatus(it); hist(it, "A change of the price, the yes or the booking was not kept: " + (c.shut ? "client prices are hidden from " + P(who.person) + " now" : c.own ? "it was changed once more later" : "someone else had just changed the item"));
       var ks = c.mine.concat(["st", "now"].filter(function (k) { return c.mine.indexOf(k) < 0 && !same(c.B[k], c.T[k]); })).filter(function (k) { return DW[k] || k.slice(0, 4) === "opt "; }), span = function (w, k, v) { return '<span class="lvn-v"><i>' + w + "</i>" + esc(mask(decWord(k, v, c, it.job))) + "</span>"; };
-      tell("mix", cap(nameOf("items", it)) + (c.shut ? ": your change is not saved, because you no longer see client prices." : " was changed by someone else at the same moment. Theirs is kept, and yours is not saved."), '<ul class="lvn-l">' + ks.map(function (k) { return "<li><b>" + esc(DW[k] || "Price of " + ((c.names[k.slice(4)] || {}).label || "an option")) + "</b>" + (c.B[k] === "\u0000" ? "" : span("Before", k, c.B[k])) + span("Yours", k, c.M[k]) + span("Now", k, c.T[k]) + "</li>"; }).join("") + "</ul>" + (who.money ? "" : "<span>You do not see its client price"+(c.shut ? "" : ", and it may have changed") + ". Ask someone who sees client prices first.</span>") + "<span>To record yours, open the item and do it again.</span>", "Open the item", function () { if (itemById(c.id)) itemDlg(c.id); }, { raw: true, mine: true, opens: true, stays: true, of: "items|" + c.id + "|decision" });
+      tell("mix", cap(nameOf("items", it)) + (c.shut ? ": your change is not saved, because you no longer see client prices." : c.own ? " was changed by you once more, later. The newest is kept, and this older change is not saved." : " was changed by someone else at the same moment. Theirs is kept, and yours is not saved."), '<ul class="lvn-l">' + ks.map(function (k) { return "<li><b>" + esc(DW[k] || "Price of " + ((c.names[k.slice(4)] || {}).label || "an option")) + "</b>" + (c.B[k] === "\u0000" ? "" : span("Before", k, c.B[k])) + span("Yours", k, c.M[k]) + span("Now", k, c.T[k]) + "</li>"; }).join("") + "</ul>" + (who.money ? "" : "<span>You do not see its client price"+(c.shut ? "" : ", and it may have changed") + ". Ask someone who sees client prices first.</span>") + "<span>To record yours, open the item and do it again.</span>", "Open the item", function () { if (itemById(c.id)) itemDlg(c.id); }, { raw: true, mine: true, opens: true, stays: true, of: "items|" + c.id + "|decision" });
     });
   }
   /* 1 record put together: b is what my work stood on, m what I want, t what is there now, all whole and in texts. The only way for what comes in, a save whose answer was lost, and kept work */
-  function blend(kind, id, cur, b, m, t, moved, lost, decs) {
+  function blend(kind, id, cur, b, m, t, moved, lost, decs, newer, again) {
+    newer = newer || []; if (moved !== "shut" && kind === "items" && newer.some(function (d) { return parts(decOf(d.o), decOf(d.n)).length; })) moved = "own";
     var key = K(kind, id), c = kind === "items" ? clash(b, m, t, moved) : null; if (c) { c.id = id; decs.push(c); m = c.m; }
+    /* mine is older than what I did later on this page: that goes on top of it first, change by change, and wins */
+    newer.forEach(function (d) {
+      var b1 = Object.assign({}, b), m1 = Object.assign({}, m), on = function (x, k, l) { var v = merge(un(d.o[k]), un(x[k]), un(d.n[k]), [k], l); if (v === undefined) delete x[k]; else x[k] = JSON.stringify(v); };
+      changed(d.o, d.n).forEach(function (k) {
+        if (sameText(b[k], m[k])) return; var l = [], l0 = []; on(m1, k, l); on(b1, k, l0);
+        l.forEach(function (x) { if (!l0.some(function (y) { return same(x.path, y.path) && same(x.mine, y.mine); })) again.push({ key: key, kind: kind, id: id, path: x.path, mine: x.mine, theirs: x.theirs, label: nameOf(kind, cur) }); });
+      }); b = b1; m = m1;
+    });
     changed(b, m).forEach(function (k) { put1(kind, id, cur, k, b[k], m[k], t[k], key, lost); }); dress(kind, cur); if (kind === "cinvoices") twiceSay(key, id, b, m, t);
   }
   /* 2 people wrote down the same bank payment before they saw each other's record. Both stay on the invoice; it is asked, and the row itself says so until 1 is gone */
@@ -565,7 +577,7 @@ var LIVE = (function () {
       var cur = c.kind === "items" && c.all && find("items", c.id), laid = function (x) { var y = Object.assign({}, c.all); Object.keys(c.keys).forEach(function (k) { if (own(x, k)) y[k] = x[k]; else delete y[k]; }); return y; };
       if (cur && clash(laid(c.n), laid(c.o), texts("items", cur), false)) held = nameOf("items", cur);
     }); if (held) return "Nothing was undone: someone else has changed " + held + " since.";
-    var kinds = {}, left = revert(e.chg, kinds); sort(kinds); tidy(); scan(true); soon();
+    var kinds = {}, left = revert(e.chg, kinds); sort(kinds); tidy(); scan("undo"); soon();
     return left ? "Undone, except for " + (left === 1 ? "1 part" : left + " parts") + " that someone else has changed since." : "";
   }
   /* takes changes out of D again and leaves everything that came after them */
@@ -891,7 +903,7 @@ var LIVE = (function () {
       (h.ks || Object.keys(a.set)).forEach(function (k) { put1(a.kind, a.id, cur, k, carried(h.key)[k], own(s.s, k) ? s.s[k] : null, own(cs, k) ? cs[k] : null, h.key, []); }); dress(a.kind, cur);
       if (!h.ks && O.get(h.key) === a.ord) O.set(h.key, s.ord);
     });
-    sort(kinds); tidy(); clearTimeout(soonT); scan(true); stuck = ""; tries = 0;
+    sort(kinds); tidy(); clearTimeout(soonT); scan("undo"); stuck = ""; tries = 0;
     if (held0) toast("This needs a yes from a person first. It is on the waiting list.", true);
     else if (hits.length) tell("bad", "Not saved" + (names.length ? ": " + names.slice(0, 2).join(", ") + (names.length > 2 ? " and " + (names.length - 2) + " more" : "") : "") + ".", (why || "The database refused this change.") + (diff().length ? " That change is taken back. The rest of your work stays." : " It is back to how it was."));
     if (!busy()) redraw(); else later = true;
@@ -935,17 +947,18 @@ var LIVE = (function () {
     if (Array.isArray(v)) return v.length + (v.length === 1 ? " entry" : " entries"); return v.t || v.name || v.n || v.no ? "\u201c" + (v.t || v.name || v.n || v.no) + "\u201d" : "another value";
   }
   /* both people changed the same thing: theirs stays, and 1 press puts yours back */
-  function say(lost, part) {
+  /* mine1: it was me who changed it once more, later */
+  function say(lost, part, mine1) {
     var seen = {}, rows = lost.filter(function (x) { if (x.quiet) return false; if (x.delMine || x.whole) return true; var k = x.key + "|" + fieldOf(x.path) + "|" + show(x.mine); if (seen[k]) return false; seen[k] = 1; return true; });
     lost.forEach(function (x) { if (x.delMine && !x.seen) { var r = find(x.kind, x.id); x.seen = r ? texts(x.kind, r) : {}; } });
     var line1 = function (x) {
       if (x.delMine) return "<b>" + esc(nameOf(x.kind, find(x.kind, x.id))) + "</b> was deleted by you, but someone else had just changed it, so it is still here.";
       if (x.whole) return "<b>" + esc(cap(x.label || "")) + "</b> was deleted by someone else, so your change to it was not kept.";
-      if (x.path[0] === "~ord") return "<b>" + esc(cap(x.label || "")) + "</b> was moved by you and by someone else. It stands where they put it.";
-      if (x.path[x.path.length - 1] === "~order") return "<b>" + esc(cap(x.label || "")) + "</b>, " + esc(fieldOf(x.path)) + ": you both changed it. Theirs is kept.";
-      return "<b>" + esc(cap(x.label || "")) + "</b>, " + esc(fieldOf(x.path)) + "<span class=\"lvn-v\"><i>Yours</i>" + esc(show(x.mine)) + "</span><span class=\"lvn-v\"><i>Now</i>" + esc(show(x.theirs)) + "</span>";
+      if (x.path[0] === "~ord") return "<b>" + esc(cap(x.label || "")) + "</b> was moved by you " + (mine1 ? "2 times. It stands where you put it last." : "and by someone else. It stands where they put it.");
+      if (x.path[x.path.length - 1] === "~order") return "<b>" + esc(cap(x.label || "")) + "</b>, " + esc(fieldOf(x.path)) + ": " + (mine1 ? "you changed it 2 times. The newest is kept." : "you both changed it. Theirs is kept.");
+      return "<b>" + esc(cap(x.label || "")) + "</b>, " + esc(fieldOf(x.path)) + "<span class=\"lvn-v\"><i>" + (mine1 ? "Before" : "Yours") + "</i>" + esc(show(x.mine)) + "</span><span class=\"lvn-v\"><i>Now</i>" + esc(show(x.theirs)) + "</span>";
     };
-    return tell("mix", lost.some(function (x) { return x.moved; }) ? "It was changed once more in the meantime. " + (part ? "The rest of yours is back, this is not." : "Nothing was put back yet.") : "Someone else changed the same thing first. Theirs is kept.", '<ul class="lvn-l">' + rows.slice(0, 5).map(function (x) { return "<li>" + line1(x) + "</li>"; }).join("") + (rows.length > 5 ? "<li>and " + (rows.length - 5) + " more</li>" : "") + "</ul>", "Put mine back", function () { mineBack(lost); }, { raw: true, mine: true, of: rows.map(function (x) { return x.key + "|" + (x.path || []).join("/"); }).join() });
+    return tell("mix", lost.some(function (x) { return x.moved; }) ? "It was changed once more in the meantime. " + (part ? "The rest of yours is back, this is not." : "Nothing was put back yet.") : mine1 ? "You changed the same thing 2 times. The newest is kept." : "Someone else changed the same thing first. Theirs is kept.", '<ul class="lvn-l">' + rows.slice(0, 5).map(function (x) { return "<li>" + line1(x) + "</li>"; }).join("") + (rows.length > 5 ? "<li>and " + (rows.length - 5) + " more</li>" : "") + "</ul>", "Put mine back", function () { mineBack(lost); }, { raw: true, mine: true, of: rows.map(function (x) { return x.key + "|" + (x.path || []).join("/"); }).join() });
   }
   /* 1 part of a record by its path: "#x" is the entry with that number, "@3" an entry without one */
   function stepIn(o, s) { return o === undefined || o === null ? undefined : typeof s === "string" && s.charAt(0) === "#" ? (Array.isArray(o) ? o.filter(function (z) { return z.id === s.slice(1); })[0] : undefined) : typeof s === "string" && s.charAt(0) === "@" ? (Array.isArray(o) ? o[+s.slice(1)] : undefined) : o[s]; }
@@ -1217,7 +1230,7 @@ var LIVE = (function () {
 
   /* ---------- opening ---------- */
   function open() {
-    gWait("Loading the records"); epoch++; older = 0; started = false; anew = false; if (dlg.open) dlg.close();
+    gWait("Loading the records"); epoch++; older = 0; started = false; anew = false; done1 = []; if (dlg.open) dlg.close();
     return sb.auth.getSession().then(function (r) { uid = (r.data && r.data.session && r.data.session.user.id) || ""; return rpc("me"); }).then(function (m) { who = Array.isArray(m) ? m[0] : m; if (!who || !who.person) throw Object.assign(new Error("not_allowed")); return rpc("pull", { since: 0 }); }).then(function (r) { build(r || { seq: 0, rows: [] }); }).catch(function (e) {
       if (/not_allowed/.test(e.message || "")) return sb.auth.mfa.getAuthenticatorAssuranceLevel().then(function (a) { return a.data && a.data.currentLevel !== "aal2" ? second() : notListed(); });
       if (denied(e)) return signOut(true, "You were signed out. Sign in again.");
@@ -1280,7 +1293,7 @@ var LIVE = (function () {
     chan.subscribe(function (st) { if (st === "SUBSCRIBED") pullSoon(0); });
   }
   function stop() {
-    started = false; epoch++; sending = false; older = 0; uid = ""; clearTimeout(retryT); clearTimeout(soonT); clearTimeout(pullT); if (chan) { sb.removeChannel(chan); chan = null; } says = []; if (notice) { notice.remove(); notice = null; } diskSay = null; noDisk = false; anew = false; typed0 = { of: null, m: new Map() };
+    started = false; epoch++; sending = false; older = 0; uid = ""; done1 = []; touched = 0; clearTimeout(retryT); clearTimeout(soonT); clearTimeout(pullT); if (chan) { sb.removeChannel(chan); chan = null; } says = []; if (notice) { notice.remove(); notice = null; } diskSay = null; noDisk = false; anew = false; typed0 = { of: null, m: new Map() };
     uploads.forEach(function (u) { var x = u.x; u.x = null; u.run = 0; u.state = "out"; if (x) try { x.abort(); } catch (e) { } }); uploads = []; fileKeys = new WeakMap(); upIds = {}; links = {}; offs = {}; held = trigger = agreed = null; said = []; if (trayEl) { trayEl.remove(); trayEl = null; }
     urls.forEach(function (u) { URL.revokeObjectURL(u); }); urls = []; drafts0 = []; draftSay = {}; if (dlg.open) dlg.close(); el("dlgBody").innerHTML = "";
     siDraft = sigDraft = jobDraft = itemDraft = quoteDraft = supDraft = tmDraft = datesDraft = ciDraft = rcDraft = lostDraft = lostForm = lostKeep = null; state.cv = state.noteD = state.addBox = state.edn = null;
