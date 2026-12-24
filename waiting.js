@@ -62,16 +62,15 @@ var WAITING = (function () {
 
   /* 1 value in words. x = {kind, job, r: the record as it would be, par: the object the value sits in} */
   var PCT = { markup: 1, gstRate: 1, svcRate: 1, svc: 1, pct: 1 }, MONEY = { price: 1, unitPrice: 1, amt: 1, net: 1, gst: 1, total: 1, ov: 1, charge: 1 }, PEOPLE = { owner: 1, lead: 1, by: 1, who: 1, doneBy: 1, members: 1, team: 1 };
-  /* the currency of a job's client prices, and our own, as the database has them: a change of either that is not saved yet does not count here */
-  function home() { var h = saved("settings", "main"); return (h && h.data.homeCur) || HC(); }
-  function jobCur(j) { return j ? (j.priceCur === "home" ? home() : j.cur || home()) : home(); }
-  function inCur(v, c) { return (c && c !== home() ? c + " " : "") + money(v); }
-  function jobCash(v, k) { var h = saved("jobs", k); return h || !J(k) ? inCur(v, jobCur(h && h.data)) : cp(v, k); }
+  /* The box reads and works out everything with the jobs and the rules as the database has them: a change of a currency, a rate or a rule that is not saved yet does not count here */
+  function asSaved(f) {
+    var j = D.jobs, s = D.settings, h = saved("settings", "main"); try { D.jobs = Object.assign({}, j); Object.keys(j).forEach(function (k) { var x = saved("jobs", k); if (x) D.jobs[k] = x.data; }); if (h) D.settings = h.data; return f(); } finally { D.jobs = j; D.settings = s; }
+  }
   function cash(v, k, x) {
-    var par = x.par || {}; if (x.kind === "cinvoices" && x.at === "rec") return inCur(v, home()); /* what landed in our bank and the bank's charge are in our own currency; cur is what the client paid, in the currency of the invoice */
-    var cur = par.cur || (x.kind === "cinvoices" || x.kind === "supInv" || x.kind === "quotes" ? x.r.cur : x.kind === "jobs" ? jobCur(x.r) : "");
-    if (cur) return inCur(v, cur); if (x.kind === "items" && (k === "ov" || x.at === "extras" || x.at === "costs")) return money(v);
-    return x.job && J(x.job) && x.kind !== "supInv" && x.kind !== "quotes" ? jobCash(v, x.job) : money(v);
+    var par = x.par || {}; if (x.kind === "cinvoices" && x.at === "rec") return curTxt(v, HC()); /* what landed in our bank and the bank's charge are in our own currency; cur is what the client paid, in the currency of the invoice */
+    var cur = par.cur || (x.kind === "cinvoices" || x.kind === "supInv" || x.kind === "quotes" ? x.r.cur : x.kind === "jobs" ? x.r.priceCur === "home" ? HC() : x.r.cur || HC() : "");
+    if (cur) return curTxt(v, cur); if (x.kind === "items" && (k === "ov" || x.at === "extras" || x.at === "costs")) return money(v);
+    return x.job && J(x.job) && x.kind !== "supInv" && x.kind !== "quotes" ? cp(v, x.job) : money(v);
   }
   function txt(k, v, x) {
     var r = x.r || {}, h;
@@ -80,7 +79,7 @@ var WAITING = (function () {
     if (Array.isArray(v)) return v.length ? v.map(function (y) { return isObj(y) ? phrase(y, k, x) : txt(k, y, x); }).join(isObj(v[0]) ? "; " : ", ") : "nothing";
     if (isObj(v)) return phrase(v, k, x);
     if (typeof v === "number") {
-      if (k === "cur") return inCur(v, r.cur || home());
+      if (k === "cur") return curTxt(v, r.cur || HC());
       if (PCT[k]) return v + "%"; if (k === "stage" && x.kind === "jobs") { h = (r.stages || (J(x.job) || {}).stages || [])[v]; return h ? h.t : String(v + 1); }
       if (own(MONEY, k)) return cash(v, k, x); return k === "rate" ? String(v) : v.toLocaleString("en-SG", { maximumFractionDigits: 6 });
     }
@@ -93,7 +92,7 @@ var WAITING = (function () {
     if (k === "of" && x.kind === "cinvoices") { h = ivById(x.job, v); return h ? h.no || h.what : v; }
     if (k === "paper") { h = paperOf(x.job, v); return h ? h.no : v; } if (k === "prov") return provName(x.job, v); if (k === "term") { h = termById(x.job, v); return h ? h.t || h.name || termWords(h) : v; }
     if (k === "g") return { signed: "The signed quotation", change: "The changes" }[v] || v; if (k === "basis") return { price: "1 price for all of it", unit: "Price of 1, times the quantity", markup: "Our cost plus mark-up" }[v] || v;
-    if (k === "role" && x.kind === "people") return ROLES[v] || v; if (k === "opens") return VIEWS[v] || v; if (k === "priceCur" && v === "home") return home();
+    if (k === "role" && x.kind === "people") return ROLES[v] || v; if (k === "opens") return VIEWS[v] || v; if (k === "priceCur" && v === "home") return HC();
     if (k === "prices") return { before: "before GST", "with": "with GST", pp: "plus plus", nett: "nett", unknown: "not stated" }[v] || v;
     if (/^\d{4}-\d\d-\d\d$/.test(v)) return dLong(v); if (/^\d{4}-\d\d-\d\dT\d\d:\d\d/.test(v)) return dtShort(v);
     return v;
@@ -215,8 +214,8 @@ var WAITING = (function () {
   }
   /* before a delete: what goes with it */
   function holds(kind, r, job) {
-    var a = []; if (kind === "items") { var p = linePrice(r), c = lineCost(r); a.push(ST[r.st] || ""); if (typeof p === "number") a.push("client price " + jobCash(p, r.job)); if (c !== null) a.push("our cost " + money(c)); }
-    else if (kind === "papers") a.push("amount " + jobCash(paperAmt(job, r), job)); else if ((kind === "cinvoices" || kind === "supInv") && typeof r.total === "number") a.push("total " + inCur(r.total, r.cur)); else if (kind === "cards") a.push(r.steps.length + (r.steps.length === 1 ? " step" : " steps"), r.owner ? "owner " + P(r.owner) : "");
+    var a = []; if (kind === "items") { var p = linePrice(r), c = lineCost(r); a.push(ST[r.st] || ""); if (typeof p === "number") a.push("client price " + cp(p, r.job)); if (c !== null) a.push("our cost " + money(c)); }
+    else if (kind === "papers") a.push("amount " + cp(paperAmt(job, r), job)); else if ((kind === "cinvoices" || kind === "supInv") && typeof r.total === "number") a.push("total " + curTxt(r.total, r.cur || HC())); else if (kind === "cards") a.push(r.steps.length + (r.steps.length === 1 ? " step" : " steps"), r.owner ? "owner " + P(r.owner) : "");
     a = a.filter(Boolean); return "It leaves the app" + (a.length ? " with everything on it: " + a.join(", ") : "") + ". An Admin can bring it back.";
   }
   function box(w) {
@@ -229,7 +228,7 @@ var WAITING = (function () {
   }
   function body() {
     var n = list.length; return (said ? '<div class="wt-said' + (said.bad ? " bad" : "") + '" role="status"><i class=i-' + (said.bad ? "warn" : "check") + "></i><span>" + esc(said.t) + "</span></div>" : "") +
-      (n ? list.map(function (w) { try { return box(w); } catch (e) { if (window.console) console.warn("waiting: " + (e && e.message)); return '<section class="wt-box" data-wt="' + w.id + '"><header class="wt-top">' + face(w.by) + "<div><h3>A change this screen cannot show in full</h3><p class=\"small\">" + esc(asker(w)) + " asked " + esc(stamp(w.at)) + ". It can be turned down here. Do not approve what you cannot read.</p></div></header><footer class=\"wt-foot\"><button class=\"btn\" type=\"button\" data-wtno=\"" + w.id + "\">Turn down</button></footer></section>"; } }).join("") : '<div class="empty"><i class=i-check></i><b>Nothing waits for you</b><span>When Spock asks for a change only a person may make, it shows here.</span></div>');
+      (n ? list.map(function (w) { try { return asSaved(function () { return box(w); }); } catch (e) { if (window.console) console.warn("waiting: " + (e && e.message)); return '<section class="wt-box" data-wt="' + w.id + '"><header class="wt-top">' + face(w.by) + "<div><h3>A change this screen cannot show in full</h3><p class=\"small\">" + esc(asker(w)) + " asked " + esc(stamp(w.at)) + ". It can be turned down here. Do not approve what you cannot read.</p></div></header><footer class=\"wt-foot\"><button class=\"btn\" type=\"button\" data-wtno=\"" + w.id + "\">Turn down</button></footer></section>"; } }).join("") : '<div class="empty"><i class=i-check></i><b>Nothing waits for you</b><span>When Spock asks for a change only a person may make, it shows here.</span></div>');
   }
   function sub() { return list.length ? "Nothing has changed yet. Each one waits until you decide." : ""; }
   function ready() { return fresh && !LIVE.waits(); }

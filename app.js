@@ -1180,10 +1180,14 @@ function w4Fill() {
 function FK(role) { var a = (D.options.fileKinds || []), x = a.filter(function (o) { return o.role === role; })[0] || a.filter(function (o) { return o.role === "other"; })[0]; return x ? x.n : ""; }
 /* What a person may not see is taken out by the database, which leaves "(hidden)" in its place. Nothing is hidden a second time here, so a time such as 10.30 and a count such
    as 1,200 stay. Only when the page shows the view of someone else than the person who signed in does it blank the amounts itself: the database gave the texts for the other person */
-function hideAmt(s) {
-  s = String(s === null || s === undefined ? "" : s); if (canCost() || LIVE.hid()) return s;
-  var cur = ((D.options || {}).currencies || []).map(function (o) { return String(o.n).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }).concat(["S\\$", "US\\$", "\\$"]).join("|");
-  return s.replace(new RegExp("(?:" + cur + ")\\s?\\d[\\d,]*(?:\\.\\d+)?|\\b\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?\\b|\\b\\d+\\.\\d{2}\\b", "g"), "(amount hidden)");
+function hideAmt(s) { s = String(s === null || s === undefined ? "" : s); return canCost() || LIVE.hid() ? s : maskAmt(s, "(amount hidden)"); }
+/* A typed amount, as SPEC.md has it: a currency and a number, a number with thousands commas, or one with exactly 2 decimals. A size, a percentage, a time or a date is none */
+function maskAmt(s, by) {
+  var std = ["SGD", "USD", "EUR", "GBP", "MYR", "RM"], own = ((D.options || {}).currencies || []).map(function (o) { return String(o.n); }).filter(Boolean).concat(std, std.map(function (c) { return c.toLowerCase(); })), cur = own.filter(function (c) { return /^[A-Za-z]+$/.test(c); }).join("|"), any = own.map(function (c) { return c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }).join("|"), n = "\\d[\\d,]*(?:\\.\\d+)?";
+  s = String(s).replace(new RegExp("(?:(?<![A-Za-z])(?:" + any + ")|(?<![A-Za-z])(?:S|US|A|HK)?\\$)\\s*" + n + "|(?<![\\d.,])" + n + "\\s?(?:" + cur + ")(?![A-Za-z])", "g"), by);
+  /* 09.15 is a time, unless the text is about money */
+  var paid = s.indexOf(by || "\u0000") >= 0 || /price|cost|fee|budget|paid|pay|each|\bper\b|quote|deposit|yes at/i.test(s);
+  return s.replace(/(?<![\d.,])(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d{2})(?![\d,.]*\d)(?!\s?(?:mm|cm|km|m|kg|g|x|hours?|hrs?|h|am|pm)\b|\s?%)/g, function (x) { return !paid && /^(?:[01]\d|2[0-3])\.[0-5]\d$/.test(x) ? x : by; });
 }
 function tx(s) { return esc(hideAmt(s)); }
 /* only web links are kept: a bare address gets https, anything else but http and https is refused */
@@ -1733,7 +1737,7 @@ function cardAgain(sel) { var id = state.cv.id; renderAll(); if (!cardById(id)) 
 function setDue(c, d) {
   if (c.due === d) return; clog(c, "Final deadline changed from " + (dShort(c.due) || "none") + " to " + (dShort(d) || "none"));
   c.due = d; if (/ \| [^|]+$/.test(c.title)) c.title = c.title.replace(/ \| [^|]+$/, " | " + (d ? dShort(d) : "no date"));
-  if (state.cv && state.cv.id === c.id && state.cv.was.title !== undefined && state.cv.txt.title !== state.cv.was.title) state.cv.was.title = c.title; /* my own pick, not someone else's change */
+  if (state.cv && state.cv.id === c.id && state.cv.was.title !== undefined && state.cv.txt.title !== state.cv.was.title) state.cv.was.title = state.cv.was.title.replace(/ \| [^|]+$/, " | " + (d ? dShort(d) : "no date")); /* only my own pick; what someone else changed in the title still shows */
 }
 function moveForm(id) {
   var c = cardById(id), back = function () { openDlg(cardDetail(id)); };

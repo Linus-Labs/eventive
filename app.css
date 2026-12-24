@@ -3743,13 +3743,13 @@ button.p-tag:hover{background:color-mix(in srgb,var(--jc) calc(var(--job-fill) +
 .save-mark[data-st="off"]{background:var(--critical-wash);color:var(--critical-text);border-radius:6px;padding:0 8px;height:26px;font-weight:600}
 .save-mark[data-st="gone"]{background:var(--warn-wash);color:var(--warn-text);border-radius:6px;padding:0 8px;height:26px}
 .save-mark[data-st="going"] i{animation:lv-turn .8s linear infinite}
-.lvn{position:fixed;z-index:60;right:20px;top:68px;width:min(420px,calc(100vw - 24px));display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:0 12px;align-items:start;background:var(--overlay);color:var(--foreground);border-radius:10px;box-shadow:var(--shadow-over);padding:14px 10px 14px 14px;font-size:14px;line-height:1.45;animation:pop .14s ease-out}
+.lvn{position:fixed;z-index:60;right:20px;top:68px;width:min(420px,calc(100vw - 24px));max-height:calc(100dvh - 84px);overflow-y:auto;overscroll-behavior:contain;display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:0 12px;align-items:start;background:var(--overlay);color:var(--foreground);border-radius:10px;box-shadow:var(--shadow-over);padding:14px 10px 14px 14px;font-size:14px;line-height:1.45;animation:pop .14s ease-out}
 .lvn>i{width:18px;height:18px;margin-top:1px;color:var(--warn-text)}
 .lvn-bad>i{color:var(--critical-text)}
 .lvn-ok>i{color:var(--good-text)}
 .lvn-b{min-width:0;min-height:0;padding:0;overflow:visible;display:flex;flex-direction:column;gap:6px;overflow-wrap:anywhere}
 .lvn-b>b{font-weight:600}
-.lvn-v{display:grid;grid-template-columns:44px minmax(0,1fr);color:var(--foreground)}
+.lvn-v{display:grid;grid-template-columns:54px minmax(0,1fr);color:var(--foreground)}
 .lvn-v i{font-style:normal;color:var(--muted-foreground)}
 .lvn-b>span,.lvn-l{color:var(--soft-foreground)}
 .lvn-l{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:10px}
@@ -3781,6 +3781,8 @@ button.p-tag:hover{background:color-mix(in srgb,var(--jc) calc(var(--job-fill) +
   .save-mark .sm-l{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
   .save-mark[data-st="off"] .sm-s,.save-mark[data-st="gone"] .sm-s{display:inline}
   .lvn{left:12px;right:12px;top:62px;width:auto}
+  /* over an open form it takes the upper part only, so the form can be filled in from it */
+  dialog .lvn{top:12px;max-height:36dvh}
   .up-tray{left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));width:auto}
 }
 @media (max-width:480px){
